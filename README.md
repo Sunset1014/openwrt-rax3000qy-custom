@@ -24,7 +24,7 @@
 - **DNS/DHCP**：官方干净 `dnsmasq`（非 full、无 SmartDNS、无 `dns_redirect` 劫持、缓存默认）。
 - **内存**：`zram-swap`（默认 lzo 压缩交换，自动容量约 `MemTotal/2` MB，按需分配，平时不占物理内存），`sysctl` 仅加 `vm.percpu_pagelist_high_fraction=100`（保留官方 `min_free_kbytes` 安全水位）。
 - **无后台花活**：不装 AdGuard、代理插件、组网、UPnP、nlbwmon、watchcat、autoreboot、DDNS、SQM、实时流量统计守护等。
-- **hostapd**：`hostapd-basic-mbedtls`（不带 `wpa_supplicant` 守护进程，编译实测含 SAE 与 mbedtls TLS；上游 `hostapd-basic.config` 默认注释了 `CONFIG_IEEE80211W` PMF，本仓库补丁 `0006` 将其开启为 `CONFIG_IEEE80211W=y`，从而支持 `sae-mixed` 与 PMF `ieee80211w='1'`）。预检与正式固件验收均直接对编译出的 `hostapd` 二进制查 `ieee80211w`/`sae_password` 配置字符串并用 `readelf` 查 mbedtls 链接依赖。
+- **hostapd**：`hostapd-basic-mbedtls`（不带 `wpa_supplicant` 守护进程，纯上游未魔改）。经编译实证：OpenWrt 的 `DRIVER_MAKEOPTS` 命令行向 hostapd 传入 `CONFIG_SAE=y` 与 `CONFIG_TLS=mbedtls`（gcc 编译行带 `-DCONFIG_SAE`、`-DCONFIG_TLS_MBEDTLS`，编译 `sae.o`），而当前锁定的 hostap（`2026-12-03`）已将 PMF（`ieee80211w`）配置解析无条件编译内建，因此原生支持 `sae-mixed` + `ieee80211w='1'`。预检直接核验真实 gcc `-D` 宏、`sae.o`、`.pkgdir` 安装文件和 `readelf` mbedtls 依赖；正式固件 rootfs 验收再次检查 `hostapd` 二进制并确认无 `wpa_supplicant`/`wpad`。
 - **界面**：LuCI 纯现代 ucode/JS（无 `luci-lua-runtime`）+ 简体中文（`zh-cn`），默认主题为 **maofan 纯主题 1.3.6**（固定上游 commit `40b6e5eb65d7a374562ecd3a6098d72fe1acdc88` vendor 到 `package/luci-theme-maofan/`，只修登录跳转/删除无仪表盘时无用的设置按钮/本地渐变壁纸零联网），保留 `luci-theme-bootstrap` 后备与官方软件包管理页 `luci-app-package-manager`（适配 `apk`）。
 - **轻量温控守护**：`thermal-guard`（`ash` + `procd`，默认 30s 间隔，平时 `cur_state=0` 满血零干预）。当 SoC tsens 或 2.4G `ath11k_hwmon` 超过阈值时，才按阶梯设置 `ath11k_thermal` cooling device 的 `cur_state`（发射占空比关闭百分比，0=不限制），带 5°C 回差自动恢复，停止服务自动复位为 0。阈值写在 `/etc/config/thermal_guard`，可用 UCI 直接调整。
 - **固定本地单播 MAC**：首次启动由 `0:art` 校准数据哈希派生 `02:xx:xx:xx:xx:xx` 形式的稳定 MAC（LAN=`base`，WAN=`base+1`，2.4G=`base+2`），写入常规 UCI（刷后也可在 LuCI 修改，脚本只运行一次后自删除）。

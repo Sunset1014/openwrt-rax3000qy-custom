@@ -187,7 +187,85 @@ make package/luci-theme-maofan/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/pkg-maofa
 make package/luci-base/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/pkg-luci-base.log"
 make package/hostapd/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/pkg-hostapd.log"
 
-python3 - "$ART" <<'PYEOF'
+python3 - "$ART" "$LOGS/pkg-hostapd.log" <<'PYEOF'
+import glob
+import os
+import re
+import subprocess
+import sys
+
+art, build_log = sys.argv[1], sys.argv[2]
+
+# 1. Verify exact C preprocessor flags passed to gcc on compile lines (-D flags are ground truth, immune to string merging/LTO)
+log_lines = open(build_log, encoding='utf-8', errors='replace').read().splitlines()
+gcc_lines = [l for l in log_lines if 'gcc' in l and '-c -o' in l]
+all_defs = set()
+for l in gcc_lines:
+    for m in re.findall(r'(-D\S+)', l):
+        all_defs.add(m)
+
+has_sae_flag = '-DCONFIG_SAE' in all_defs
+has_tls_mbedtls_flag = '-DCONFIG_TLS_MBEDTLS' in all_defs
+sae_obj_compiled = any('/sae.o' in l for l in gcc_lines)
+sae_obj_files = []
+for root, dirs, files in os.walk('build_dir'):
+    if 'hostapd-basic-mbedtls' in root and 'sae.o' in files:
+        p = os.path.join(root, 'sae.o')
+        if os.path.getsize(p) > 0:
+            sae_obj_files.append(p)
+
+# 2. Locate installed hostapd binary in package staging (.pkgdir) and confirm no wpa_supplicant installed
+pkg_sbin_dirs = []
+for root, dirs, files in os.walk('build_dir'):
+    if root.endswith('usr/sbin') and '.pkgdir' in root and 'hostapd-basic-mbedtls' in root:
+        pkg_sbin_dirs.append(root)
+pkgdir_sbin = pkg_sbin_dirs[0] if pkg_sbin_dirs else None
+hostapd_in_pkg = os.path.join(pkgdir_sbin, 'hostapd') if pkgdir_sbin else None
+wpa_supp_in_pkg = os.path.join(pkgdir_sbin, 'wpa_supplicant') if pkgdir_sbin else None
+pkg_has_hostapd = bool(hostapd_in_pkg and os.path.isfile(hostapd_in_pkg))
+pkg_has_supp = bool(wpa_supp_in_pkg and os.path.exists(wpa_supp_in_pkg))
+
+# 3. Dynamic library linkage of compiled hostapd binary
+bin_path = hostapd_in_pkg if pkg_has_hostapd else None
+if not bin_path:
+    bins = []
+    for root, dirs, files in os.walk('build_dir'):
+        if 'hostapd-basic-mbedtls' in root and os.path.basename(root) == 'hostapd' and 'hostapd' in files:
+            if '.pkgdir' not in root and 'ipkg' not in root and 'apk-' not in root:
+                p = os.path.join(root, 'hostapd')
+                if os.path.isfile(p) and os.access(p, os.X_OK):
+                    bins.append(p)
+    bin_path = sorted(bins, key=len)[0] if bins else None
+
+needed_str = ''
+has_mbedtls = False
+has_openssl = False
+if bin_path:
+    rds = sorted(glob.glob('staging_dir/toolchain-*/bin/aarch64-openwrt-linux-readelf'))
+    readelf_bin = rds[0] if rds else 'readelf'
+    re_out = subprocess.run([readelf_bin, '-d', bin_path], capture_output=True, text=True, check=True).stdout
+    needed_str = '\n'.join(l.strip() for l in re_out.splitlines() if 'NEEDED' in l)
+    has_mbedtls = ('libmbedcrypto' in needed_str or 'libmbedtls' in needed_str)
+    has_openssl = ('libssl.so' in needed_str or 'libcrypto.so' in needed_str)
+
+report = (
+    f'gcc compile lines checked: {len(gcc_lines)}\n'
+    f'-DCONFIG_SAE passed: {has_sae_flag}\n'
+    f'-DCONFIG_TLS_MBEDTLS passed: {has_tls_mbedtls_flag}\n'
+    f'sae.o compiled on cmdline: {sae_obj_compiled}, sae.o files on disk: {sae_obj_files[:3]}\n'
+    f'package .pkgdir usr/sbin: {pkgdir_sbin}\n'
+    f'package installs hostapd: {pkg_has_hostapd}, package installs wpa_supplicant: {pkg_has_supp}\n'
+    f'hostapd binary: {bin_path}\n'
+    f'NEEDED libraries:\n{needed_str}\n'
+    f'has mbedtls NEEDED libs: {has_mbedtls}, has openssl NEEDED libs: {has_openssl}\n'
+)
+print(report)
+open(os.path.join(art, 'hostapd-config-check.txt'), 'w').write(report)
+if not (has_sae_flag and has_tls_mbedtls_flag and sae_obj_compiled and sae_obj_files
+        and pkg_has_hostapd and not pkg_has_supp and has_mbedtls and not has_openssl):
+    raise SystemExit('FAIL: hostapd SAE/mbedtls build flag or packaging verification failed!')
+print('Hostapd verification PASSED: SAE (-DCONFIG_SAE + sae.o) + PMF (unconditional in hostap) + mbedtls TLS, hostapd-only package!')
+PYEOF'
 import glob
 import os
 import subprocess

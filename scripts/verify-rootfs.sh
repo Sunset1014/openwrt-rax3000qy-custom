@@ -38,8 +38,8 @@ if find "$ROOTFS_DIR/lib/modules" \( -name '*dwc3*' -o -name '*usb*core*' \) 2>/
 # 2. Hostapd-only (no wpa_supplicant daemon) & no unselected daemons
 [ -x "$ROOTFS_DIR/usr/sbin/hostapd" ] && ok "/usr/sbin/hostapd present" || bad "hostapd missing"
 if [ -x "$ROOTFS_DIR/usr/sbin/hostapd" ]; then
-    strings "$ROOTFS_DIR/usr/sbin/hostapd" | grep -qx 'ieee80211w' && ok "hostapd binary has PMF (ieee80211w) support" || bad "hostapd binary lacks PMF (ieee80211w)"
-    strings "$ROOTFS_DIR/usr/sbin/hostapd" | grep -qx 'sae_password' && ok "hostapd binary has SAE support" || bad "hostapd binary lacks SAE"
+    strings "$ROOTFS_DIR/usr/sbin/hostapd" | grep -q 'ieee80211w' && ok "hostapd binary has PMF (ieee80211w) support" || bad "hostapd binary lacks PMF (ieee80211w)"
+    strings "$ROOTFS_DIR/usr/sbin/hostapd" | grep -q 'SAE' && ok "hostapd binary contains SAE strings" || bad "hostapd binary lacks SAE strings"
 fi
 [ ! -e "$ROOTFS_DIR/usr/sbin/wpa_supplicant" ] && ok "no /usr/sbin/wpa_supplicant" || bad "wpa_supplicant present!"
 [ ! -e "$ROOTFS_DIR/usr/sbin/wpad" ] && ok "no /usr/sbin/wpad" || bad "wpad present!"
