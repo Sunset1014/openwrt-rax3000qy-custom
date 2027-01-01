@@ -42,7 +42,7 @@
 
 1. **预检（不产固件）**：`prepare_only = true`（建议同时 `make_release = false`、`publish_pages = false`）。
    - 执行 `prepare-source.sh`（补丁、包、feeds SHA 核对、`defconfig`、`verify_config.py` 严格检查必需/禁止包与 LuCI i18n 包）。
-   - 执行 `prepare-checks.sh`：内核 `.config` 符号检查、Dosilicon 源码编译 `dosilicon.o`、按官方 `Image/BuildDTB` 参数编译板级 DTB 并做语义属性核验、LuCI 视图/模板/ACL/中文源核验，并试编 BDF 包、maofan 包、`luci-base`、`hostapd`（验证 `.apk` 产出与 `CONFIG_SAE=y`）。
+   - 执行 `prepare-checks.sh`：先编宿主机工具（`tools/compile`）与交叉工具链（`toolchain/compile`），再准备内核（含全部补丁 `0960`）、生成最终内核 `.config` 并编译内核 dtb；随后做内核 `.config` 符号检查、Dosilicon 驱动 `dosilicon.o` 单文件编译、按官方 `Image/BuildDTB` 参数编译板级 DTB 并做语义属性核验、LuCI 视图/模板/ACL/中文源核验，并试编 BDF 包、maofan 包、`luci-base`、`hostapd`（验证 `.apk` 产出与 `CONFIG_SAE=y`）。全程不执行固件 `make`。
    - 上传 `prepare-only-report-*` Artifact 后结束，**绝不执行固件 `make`**。
 2. **正式编译**：经用户逐项确认功能取舍清单后，设 `prepare_only = false`，按需选择 `make_release` / `publish_pages` / `extra_packages`。
    - 编译完成后先跑 `scripts/verify-rootfs.sh` 检查 rootfs 内容（BDF SHA、无 5G/PCIe/USB 模块、无 wpad、LuCI 页面齐全、无预置密钥、factory.ubi `UBI#` 头与大小）。

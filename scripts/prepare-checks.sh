@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
 # Deep pre-flight checks for prepare_only mode.
 # NEVER builds firmware images (`make` or `make target/linux/install` are NOT called here).
-# Only:
-#   - kernel prepare + kernel dtb target (which merges final kernel .config)
-#   - board DTB compile + semantic property verification
-#   - Dosilicon driver single-object compile (dosilicon.o) + Makefile patch presence
-#   - LuCI source view/ACL/i18n verification
-#   - compilation/packaging of a handful of specific packages to prove .apk & SAE config
+# Explicitly builds host tools & cross toolchain first (phony target/linux/prepare does
+# NOT pull them in automatically on a fresh tree).
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,22 +11,48 @@ ART="$REPO_DIR/prepare-artifacts"
 LOGS="$ART/logs"
 mkdir -p "$LOGS"
 
+on_error() {
+    local rc=$?
+    echo "==================================================================" >&2
+    echo "prepare-checks.sh FAILED (exit $rc). Collecting OpenWrt internal logs..." >&2
+    if [ -d "$OPENWRT_DIR/logs" ]; then
+        rm -rf "$ART/openwrt-build-logs"
+        cp -a "$OPENWRT_DIR/logs" "$ART/openwrt-build-logs" || true
+        echo "--- Newest files in $OPENWRT_DIR/logs ---" >&2
+        find "$OPENWRT_DIR/logs" -type f -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 8 | cut -d' ' -f2- | while read -r lf; do
+            echo "=== TAIL of $lf ===" >&2
+            tail -n 120 "$lf" >&2 || true
+        done
+    fi
+    # Copy any partial packages/reports even on failure
+    ls -la "$ART" >&2 || true
+    exit "$rc"
+}
+trap on_error ERR
+
 cd "$OPENWRT_DIR"
 JOBS="$(nproc)"
 
-echo "=== [1/7] make target/linux/prepare (toolchain + patched kernel tree) ==="
-make target/linux/prepare -j"$JOBS" 2>&1 | tee "$LOGS/target-prepare.log"
+echo "=== [1/8] make tools/compile (host build tools) ==="
+make tools/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/tools-compile.log"
 
-echo "=== [2/7] make target/linux/dtb (merges kernel .config + builds kernel dtbs) ==="
-make target/linux/dtb -j"$JOBS" 2>&1 | tee "$LOGS/target-dtb.log"
+echo "=== [2/8] make toolchain/compile (cross gcc/binutils/libc toolchain) ==="
+make toolchain/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/toolchain-compile.log"
+
+echo "=== [3/8] make target/linux/download & target/linux/prepare (kernel unpack + all patches incl 0960) ==="
+make target/linux/download V=s 2>&1 | tee "$LOGS/target-download.log"
+make target/linux/prepare -j"$JOBS" V=s 2>&1 | tee "$LOGS/target-prepare.log"
+
+echo "=== [4/8] make target/linux/dtb (merges final kernel .config + compiles kernel dtbs) ==="
+make target/linux/dtb -j"$JOBS" V=s 2>&1 | tee "$LOGS/target-dtb.log"
 
 LINUX_DIR="$(find build_dir -maxdepth 4 -type d -path '*linux-qualcommax_ipq50xx/linux-*' | sort | head -n1)"
-[ -n "$LINUX_DIR" ] && [ -d "$LINUX_DIR" ] || { echo "Kernel source dir not found!" >&2; exit 1; }
-[ -f "$LINUX_DIR/.config" ] || { echo "Kernel .config missing after target/linux/dtb!" >&2; exit 1; }
+[ -n "$LINUX_DIR" ] && [ -d "$LINUX_DIR" ] || { echo "Kernel source dir not found!" >&2; false; }
+[ -f "$LINUX_DIR/.config" ] || { echo "Kernel .config missing after target/linux/dtb!" >&2; false; }
 echo "Kernel build dir: $LINUX_DIR"
 cp "$LINUX_DIR/.config" "$ART/kernel.config"
 
-echo "=== [3/7] Verify merged kernel .config symbols ==="
+echo "=== [5/8] Verify merged kernel .config symbols ==="
 python3 - "$LINUX_DIR/.config" "$ART/kernel-config-check.txt" <<'PYEOF'
 import re, sys
 path, outp = sys.argv[1], sys.argv[2]
@@ -47,10 +69,8 @@ for line in open(path):
 must_y = [
     'CONFIG_MTD_SPI_NAND', 'CONFIG_SPI_QPIC_SNAND', 'CONFIG_STMMAC_ETH', 'CONFIG_DWMAC_IPQ5018',
     'CONFIG_NET_DSA_QCA8K', 'CONFIG_NET_DSA', 'CONFIG_QCOM_TSENS', 'CONFIG_THERMAL', 'CONFIG_HWMON',
-    'CONFIG_MTD_UBI', 'CONFIG_UBIFS_FS', 'CONFIG_SQUASHFS', 'CONFIG_NAND',
+    'CONFIG_MTD_UBI', 'CONFIG_UBIFS_FS', 'CONFIG_SQUASHFS',
 ]
-# CONFIG_NAND may or may not exist as a symbol name; handle separately (non-fatal info)
-must_y.remove('CONFIG_NAND')
 must_mod_or_y = ['CONFIG_ZRAM', 'CONFIG_ZSMALLOC']
 must_not_set = ['CONFIG_JFFS2_FS']
 
@@ -86,8 +106,8 @@ if errs:
 print('Kernel .config symbol verification PASSED.')
 PYEOF
 
-echo "=== [4/7] Verify Dosilicon patch applied in kernel tree & compile dosilicon.o ==="
-[ -f "$LINUX_DIR/drivers/mtd/nand/spi/dosilicon.c" ] || { echo "dosilicon.c missing in kernel tree (patch 0960 not applied?)" >&2; exit 1; }
+echo "=== [6/8] Verify Dosilicon patch applied in kernel tree & compile dosilicon.o + compile board DTB ==="
+[ -f "$LINUX_DIR/drivers/mtd/nand/spi/dosilicon.c" ] || { echo "dosilicon.c missing in kernel tree (patch 0960 not applied?)" >&2; false; }
 grep -q "DS35M1GA" "$LINUX_DIR/drivers/mtd/nand/spi/dosilicon.c"
 grep -q "dosilicon.o" "$LINUX_DIR/drivers/mtd/nand/spi/Makefile"
 grep -q "dosilicon_spinand_manufacturer" "$LINUX_DIR/include/linux/mtd/spinand.h"
@@ -98,21 +118,19 @@ GCC_BIN="$(ls -1 staging_dir/toolchain-*/bin/aarch64-*-gcc | head -n1)"
 CROSS="${GCC_BIN%-gcc}"
 echo "Cross compile prefix: $CROSS"
 
-make -C "$LINUX_DIR" ARCH=arm64 CROSS_COMPILE="$CROSS" scripts_dtc modules_prepare -j"$JOBS" 2>&1 | tee "$LOGS/kernel-modules-prepare.log"
+make -C "$LINUX_DIR" ARCH=arm64 CROSS_COMPILE="$CROSS" modules_prepare scripts_dtc -j"$JOBS" 2>&1 | tee "$LOGS/kernel-modules-prepare.log"
 make -C "$LINUX_DIR" ARCH=arm64 CROSS_COMPILE="$CROSS" drivers/mtd/nand/spi/dosilicon.o 2>&1 | tee "$LOGS/dosilicon-build.log"
-[ -s "$LINUX_DIR/drivers/mtd/nand/spi/dosilicon.o" ] || { echo "dosilicon.o was not produced!" >&2; exit 1; }
+[ -s "$LINUX_DIR/drivers/mtd/nand/spi/dosilicon.o" ] || { echo "dosilicon.o was not produced!" >&2; false; }
 file "$LINUX_DIR/drivers/mtd/nand/spi/dosilicon.o" | tee "$ART/dosilicon-object-info.txt"
 echo "dosilicon.o compiled cleanly."
 
-echo "=== [5/7] Compile board DTB with official Image/BuildDTB recipe & verify semantics ==="
 DTS_DIR="$LINUX_DIR/arch/arm64/boot/dts/qcom"
-[ -d "$DTS_DIR" ] || { echo "Kernel qcom dts dir not found: $DTS_DIR" >&2; exit 1; }
-[ -f "$DTS_DIR/ipq5018-ess.dtsi" ] || { echo "ipq5018-ess.dtsi missing from kernel qcom dts dir (files overlay issue)" >&2; exit 1; }
+[ -d "$DTS_DIR" ] || { echo "Kernel qcom dts dir not found: $DTS_DIR" >&2; false; }
+[ -f "$DTS_DIR/ipq5018-ess.dtsi" ] || { echo "ipq5018-ess.dtsi missing from kernel qcom dts dir (files overlay issue)" >&2; false; }
 BOARD_DTS="$OPENWRT_DIR/target/linux/qualcommax/dts/ipq5018-rax3000q.dts"
-[ -f "$BOARD_DTS" ] || { echo "Board DTS not found: $BOARD_DTS" >&2; exit 1; }
+[ -f "$BOARD_DTS" ] || { echo "Board DTS not found: $BOARD_DTS" >&2; false; }
 
 # Exact flags from include/image.mk Image/BuildDTB/sub + subtarget DTS_DIR=.../qcom (ipq50xx.mk)
-# plus target dts and target files dts dirs for completeness.
 "${CROSS}cpp" -nostdinc -x assembler-with-cpp \
     -I"$DTS_DIR" \
     -I"$DTS_DIR/include" \
@@ -139,19 +157,17 @@ rm -f "$ART/rax3000q.dts.tmp"
 
 python3 "$REPO_DIR/scripts/verify_dtb.py" "$ART/image-ipq5018-rax3000q.decompiled.dts" | tee "$ART/dtb-verify.txt"
 
-echo "=== [6/7] Verify LuCI source views/templates/ACLs/i18n ==="
+echo "=== [7/8] Verify LuCI source views/templates/ACLs/i18n ==="
 python3 "$REPO_DIR/scripts/verify_luci_sources.py" "$OPENWRT_DIR" | tee "$ART/luci-source-verify.txt"
 
-echo "=== [7/7] Compile selected packages to verify Makefiles, .apk outputs, and hostapd SAE ==="
-# Pure packaging packages (fast) + luci-base (host po2lmo/jsmin + core ucode LuCI) + hostapd-basic-mbedtls
-make package/ipq-wifi-cmcc_rax3000q/compile -j"$JOBS" 2>&1 | tee "$LOGS/pkg-bdf.log"
-make package/luci-theme-maofan/compile -j"$JOBS" 2>&1 | tee "$LOGS/pkg-maofan.log"
-make package/luci-base/compile -j"$JOBS" 2>&1 | tee "$LOGS/pkg-luci-base.log"
-make package/hostapd/compile -j"$JOBS" 2>&1 | tee "$LOGS/pkg-hostapd.log"
+echo "=== [8/8] Compile selected packages to verify Makefiles, .apk outputs, and hostapd SAE ==="
+make package/ipq-wifi-cmcc_rax3000q/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/pkg-bdf.log"
+make package/luci-theme-maofan/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/pkg-maofan.log"
+make package/luci-base/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/pkg-luci-base.log"
+make package/hostapd/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/pkg-hostapd.log"
 
-# Verify hostapd built binary and CONFIG_SAE=y in hostapd .config
 python3 - "$ART" <<'PYEOF'
-import glob, os, sys
+import os, sys
 art = sys.argv[1]
 cfgs = []
 for root, dirs, files in os.walk('build_dir'):
@@ -166,7 +182,6 @@ for c in cfgs:
     report.append(f'--- {c} ---\n' + '\n'.join(interesting))
     if any(l.strip() == 'CONFIG_SAE=y' for l in txt):
         sae_ok = True
-    # Ensure WPA supplicant daemon was NOT built by hostapd package target
 bins = []
 for root, dirs, files in os.walk('build_dir'):
     if 'hostapd' in root and 'hostapd' in files and os.access(os.path.join(root, 'hostapd'), os.X_OK):
@@ -190,7 +205,7 @@ while IFS= read -r f; do
     FOUND_APKS=$((FOUND_APKS + 1))
 done < <(find bin/packages -type f -name '*.apk' 2>/dev/null | grep -E '/(ipq-wifi-cmcc_rax3000q|luci-theme-maofan|hostapd-basic-mbedtls|luci-base)-[^/]*\.apk$' || true)
 
-[ "$FOUND_APKS" -ge 4 ] || { echo "Expected at least 4 prebuilt .apk files (BDF, maofan, luci-base, hostapd-basic-mbedtls), found $FOUND_APKS" >&2; exit 1; }
+[ "$FOUND_APKS" -ge 4 ] || { echo "Expected at least 4 prebuilt .apk files (BDF, maofan, luci-base, hostapd-basic-mbedtls), found $FOUND_APKS" >&2; false; }
 
 echo "PREPARE_ONLY_ALL_CHECKS_PASSED" > "$ART/RESULT.txt"
 date -u > "$ART/timestamp.txt"

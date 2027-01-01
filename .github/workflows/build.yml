@@ -102,9 +102,9 @@ jobs:
           bash scripts/prepare-source.sh
 
       # ---------------- PREPARE-ONLY PATH (hard stop before any firmware build) ----------------
-      - name: Run deep pre-flight checks (kernel config, dosilicon.o, DTB, BDF, LuCI, SAE, test .apk)
+      - name: Run deep pre-flight checks (tools, toolchain, kernel config, dosilicon.o, DTB, BDF, LuCI, SAE, test .apk)
         if: inputs.prepare_only == true
-        timeout-minutes: 200
+        timeout-minutes: 240
         run: |
           bash scripts/prepare-checks.sh
 
