@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Deep pre-flight checks for prepare_only mode.
-# NEVER builds firmware images (`make` or `make target/linux/install` are NOT called here).
+# NEVER builds firmware images / rootfs (`make`, `make target/install` and
+# `make target/linux/install` are NEVER called here). Kernel target compile
+# (`make target/linux/compile`) is run only to produce vmlinux + Module.symvers
+# so kernel-module package modpost checks can run against real symbols.
 # Explicitly builds host tools & cross toolchain first (phony target/linux/prepare does
 # NOT pull them in automatically on a fresh tree).
 set -euo pipefail
@@ -169,10 +172,16 @@ rm -f "$ART/rax3000q.dts.tmp"
 
 python3 "$REPO_DIR/scripts/verify_dtb.py" "$ART/image-ipq5018-rax3000q.decompiled.dts" | tee "$ART/dtb-verify.txt"
 
-echo "=== [7/8] Verify LuCI source views/templates/ACLs/i18n ==="
+echo "=== [7/9] Verify LuCI source views/templates/ACLs/i18n ==="
 python3 "$REPO_DIR/scripts/verify_luci_sources.py" "$OPENWRT_DIR" | tee "$ART/luci-source-verify.txt"
 
-echo "=== [8/8] Compile selected packages to verify Makefiles, .apk outputs, and hostapd SAE ==="
+echo "=== [8/9] Compile kernel image/modules to generate Module.symvers (NO rootfs/image packaging) ==="
+make target/linux/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/target-linux-compile.log"
+[ -s "$LINUX_DIR/Module.symvers" ] || { echo "Module.symvers missing/empty after target/linux/compile!" >&2; false; }
+cp "$LINUX_DIR/arch/arm64/boot/Image" "$ART/kernel-Image" 2>/dev/null || true
+echo "Kernel compiled, Module.symvers generated ($(wc -l < "$LINUX_DIR/Module.symvers") symbols)."
+
+echo "=== [9/9] Compile selected packages to verify Makefiles, .apk outputs, and hostapd SAE ==="
 make package/ipq-wifi-cmcc_rax3000q/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/pkg-bdf.log"
 make package/luci-theme-maofan/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/pkg-maofan.log"
 make package/luci-base/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/pkg-luci-base.log"

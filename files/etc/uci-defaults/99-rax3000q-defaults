@@ -55,6 +55,8 @@ WPATH=""
 for phydir in /sys/class/ieee80211/phy*; do
 	[ -e "$phydir" ] || continue
 	P="$(readlink -f "$phydir" 2>/dev/null)"
+	# Strip trailing /ieee80211/phyN so we get the parent device path for UCI option path
+	P="${P%%/ieee80211/phy*}"
 	case "$P" in
 		/sys/devices/*)
 			WPATH="${P#/sys/devices/}"
