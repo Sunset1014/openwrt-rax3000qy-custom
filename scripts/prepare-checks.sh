@@ -188,34 +188,50 @@ make package/luci-base/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/pkg-luci-base.log
 make package/hostapd/compile -j"$JOBS" V=s 2>&1 | tee "$LOGS/pkg-hostapd.log"
 
 python3 - "$ART" <<'PYEOF'
-import os, sys
+import glob
+import os
+import subprocess
+import sys
+
 art = sys.argv[1]
-cfgs = []
-for root, dirs, files in os.walk('build_dir'):
-    if os.path.basename(root) == 'hostapd' and '.config' in files and 'supplicant' not in root:
-        cfgs.append(os.path.join(root, '.config'))
-print('Hostapd build .config files found:', cfgs)
-sae_ok = False
-report = []
-for c in cfgs:
-    txt = open(c, errors='replace').read().splitlines()
-    interesting = [l for l in txt if any(k in l for k in ('CONFIG_SAE', 'CONFIG_IEEE80211W', 'CONFIG_TLS', 'CONFIG_AP=', 'CONFIG_OWE'))]
-    report.append(f'--- {c} ---\n' + '\n'.join(interesting))
-    if any(l.strip() == 'CONFIG_SAE=y' for l in txt):
-        sae_ok = True
 bins = []
 for root, dirs, files in os.walk('build_dir'):
-    if 'hostapd' in root and 'hostapd' in files and os.access(os.path.join(root, 'hostapd'), os.X_OK):
-        bins.append(os.path.join(root, 'hostapd'))
-report.append('hostapd binaries built: ' + '\n'.join(bins))
-txt = '\n\n'.join(report) + '\n'
-print(txt)
-open(os.path.join(art, 'hostapd-config-check.txt'), 'w').write(txt)
-if not cfgs or not sae_ok:
-    raise SystemExit('FAIL: hostapd .config missing or CONFIG_SAE=y not found!')
+    if 'hostapd-basic-mbedtls' in root and os.path.basename(root) == 'hostapd' and 'hostapd' in files:
+        if '.pkgdir' not in root and 'ipkg' not in root and 'apk-' not in root:
+            p = os.path.join(root, 'hostapd')
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                bins.append(p)
+print('Candidate compiled hostapd binaries:', bins)
 if not bins:
-    raise SystemExit('FAIL: compiled hostapd binary not found!')
-print('Hostapd verification PASSED: hostapd-basic-mbedtls built with CONFIG_SAE=y.')
+    raise SystemExit('FAIL: compiled hostapd binary not found in build_dir!')
+
+bin_path = sorted(bins, key=len)[0]
+strings_out = subprocess.run(['strings', bin_path], capture_output=True, text=True, check=True).stdout.splitlines()
+str_set = set(strings_out)
+# hostap config_file.c compiles these os_strcmp key strings ONLY under #ifdef CONFIG_IEEE80211W / #ifdef CONFIG_SAE
+has_pmf = 'ieee80211w' in str_set
+has_sae = 'sae_password' in str_set
+
+rds = sorted(glob.glob('staging_dir/toolchain-*/bin/aarch64-openwrt-linux-readelf'))
+readelf_bin = rds[0] if rds else 'readelf'
+re_out = subprocess.run([readelf_bin, '-d', bin_path], capture_output=True, text=True, check=True).stdout
+needed = [l.strip() for l in re_out.splitlines() if 'NEEDED' in l]
+needed_str = '\n'.join(needed)
+has_mbedtls = ('libmbedcrypto' in needed_str or 'libmbedtls' in needed_str)
+has_openssl = ('libssl.so' in needed_str or 'libcrypto.so' in needed_str)
+
+report = (
+    f'hostapd binary: {bin_path}\n'
+    f'has ieee80211w (PMF 11w) config string: {has_pmf}\n'
+    f'has sae_password (SAE) config string: {has_sae}\n'
+    f'NEEDED libraries:\n{needed_str}\n'
+    f'has mbedtls NEEDED libs: {has_mbedtls}, has openssl NEEDED libs: {has_openssl}\n'
+)
+print(report)
+open(os.path.join(art, 'hostapd-config-check.txt'), 'w').write(report)
+if not (has_pmf and has_sae and has_mbedtls and not has_openssl):
+    raise SystemExit('FAIL: hostapd binary missing SAE/PMF or wrong TLS library linkage!')
+print('Hostapd binary verification PASSED: SAE + PMF(11w) + mbedtls TLS confirmed in compiled binary!')
 PYEOF
 
 mkdir -p "$ART/prebuilt-apks"

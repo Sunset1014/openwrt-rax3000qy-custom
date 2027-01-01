@@ -1,0 +1,11 @@
+--- a/package/network/services/hostapd/files/hostapd-basic.config
++++ b/package/network/services/hostapd/files/hostapd-basic.config
+@@ -51,7 +51,7 @@
+ CONFIG_RSN_PREAUTH=y
+ 
+ # IEEE 802.11w (management frame protection)
+-#CONFIG_IEEE80211W=y
++CONFIG_IEEE80211W=y
+ 
+ # Support Operating Channel Validation
+ CONFIG_OCV=y
