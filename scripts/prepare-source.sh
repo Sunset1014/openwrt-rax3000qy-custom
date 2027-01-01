@@ -123,7 +123,7 @@ make defconfig
 
 mkdir -p "$REPO_DIR/prepare-artifacts"
 mv "$REPO_DIR/diffconfig.out" "$REPO_DIR/prepare-artifacts/diffconfig.txt"
-python3 "$REPO_DIR/scripts/verify_config.py" "$OPENWRT_DIR/.config" "$REPO_DIR/prepare-artifacts"
+python3 "$REPO_DIR/scripts/verify_config.py" "$OPENWRT_DIR/.config" "$REPO_DIR/prepare-artifacts" "$OPENWRT_DIR/tmp/.config-package.in"
 python3 "$REPO_DIR/scripts/verify_bdf.py" "$REPO_DIR/package/ipq-wifi-cmcc_rax3000q/files/board-2.bin"
 
 # 7. Ensure key packages exist in generated Kconfig metadata (tmp/.config-package.in)

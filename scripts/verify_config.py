@@ -52,9 +52,13 @@ REQUIRED_Y = [
     "CONFIG_PACKAGE_odhcpd-ipv6only",
     "CONFIG_PACKAGE_dnsmasq",
     "CONFIG_PACKAGE_firewall4",
-    "CONFIG_PACKAGE_nftables",
+    "CONFIG_PACKAGE_nftables-json",
     "CONFIG_PACKAGE_kmod-nft-offload",
     "CONFIG_PACKAGE_dropbear",
+    # NAND sysupgrade tooling must be in rootfs
+    "CONFIG_PACKAGE_mtd",
+    "CONFIG_PACKAGE_ubi-utils",
+    "CONFIG_PACKAGE_fstools",
     # zram swap
     "CONFIG_KERNEL_SWAP",
     "CONFIG_PACKAGE_zram-swap",
@@ -102,6 +106,7 @@ FORBIDDEN_PKGS = {
     "losetup", "kmod-fs-jffs2", "kmod-fs-vfat", "kmod-fs-exfat", "block-mount",
     # DNS / adblock / proxy / mesh / plugins not requested
     "dnsmasq-full", "smartdns", "luci-app-smartdns", "adguardhome", "luci-app-adguardhome",
+    "knot-resolver", "knot-libs",
     "adbyby-plus", "luci-app-adbyby-plus", "passwall", "passwall2", "luci-app-passwall",
     "luci-app-passwall2", "openclash", "luci-app-openclash", "mihomo", "luci-app-mihomo",
     "clash", "sing-box", "luci-app-sing-box", "xray-core", "v2ray-core",
@@ -125,18 +130,48 @@ FORBIDDEN_PREFIXES = (
 )
 
 
+def load_real_package_keys(package_in_path):
+    """Parse real package config symbols from tmp/.config-package.in.
+
+    package-metadata.pl emits real packages as '\tconfig PACKAGE_<name>' (exactly one
+    leading tab). Package sub-config menus sourced from package Config.in files use
+    unindented 'config PACKAGE_...' symbols (e.g. knot-resolver_dnstap, TAR_XZ) which
+    can default to y even when their package is not selected.
+    """
+    real = set()
+    if not package_in_path or not os.path.isfile(package_in_path):
+        return None
+    with open(package_in_path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if line.startswith("\tconfig PACKAGE_") and line.strip().startswith("config PACKAGE_"):
+                rest = line.strip()[len("config "):].strip()
+                if rest.startswith("PACKAGE_") and " " not in rest:
+                    real.add("CONFIG_" + rest)
+    return real if real else None
+
+
 def main():
     if len(sys.argv) < 2:
-        print("Usage: verify_config.py <.config> [out_dir]", file=sys.stderr)
+        print("Usage: verify_config.py <.config> [out_dir] [tmp/.config-package.in]", file=sys.stderr)
         sys.exit(2)
     cfg_path = sys.argv[1]
     out_dir = sys.argv[2] if len(sys.argv) > 2 else None
+    package_in = sys.argv[3] if len(sys.argv) > 3 else None
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
 
     cfg = parse_config(cfg_path)
     errors = []
     lines_out = []
+
+    real_keys = load_real_package_keys(package_in)
+    if real_keys is not None:
+        # Config keys representing actual packages (not sub-config options)
+        all_pkg_keys = {k for k in cfg if k in real_keys}
+        lines_out.append(f"[INFO] Real package Kconfig symbols indexed from metadata: {len(real_keys)}")
+    else:
+        all_pkg_keys = {k for k in cfg if k.startswith("CONFIG_PACKAGE_")}
+        lines_out.append("[INFO] tmp/.config-package.in not supplied; using CONFIG_PACKAGE_* keys directly")
 
     for key in REQUIRED_Y:
         val = cfg.get(key, "ABSENT")
@@ -152,34 +187,37 @@ def main():
             lines_out.append(f"[FAIL] forbidden {key} = {val}")
             errors.append(f"Forbidden package enabled: {key}={val}")
 
-    for key, val in sorted(cfg.items()):
+    for key in ("CONFIG_PACKAGE_MAC80211_MESH", "CONFIG_PACKAGE_MAC80211_DEBUGFS"):
+        val = cfg.get(key, "n")
+        if val in ("y", "m"):
+            lines_out.append(f"[FAIL] forbidden kernel feature {key} = {val}")
+            errors.append(f"Forbidden mac80211 feature enabled: {key}={val}")
+
+    for key in sorted(all_pkg_keys):
+        val = cfg.get(key, "n")
         if val not in ("y", "m"):
             continue
         for pref in FORBIDDEN_PREFIXES:
             if key.startswith(pref):
                 errors.append(f"Forbidden package by prefix enabled: {key}={val}")
-
-    # Any other wpad-* / wpa-supplicant-* packages not explicitly listed above
-    for key, val in sorted(cfg.items()):
-        if val not in ("y", "m") or not key.startswith("CONFIG_PACKAGE_"):
+        if not key.startswith("CONFIG_PACKAGE_"):
             continue
         name = key[len("CONFIG_PACKAGE_"):]
         if name.startswith("wpad") or name.startswith("wpa-supplicant"):
-            if key not in ("CONFIG_PACKAGE_hostapd-common",):
-                errors.append(f"Forbidden supplicant/wpad family package enabled: {key}={val}")
+            errors.append(f"Forbidden supplicant/wpad family package enabled: {key}={val}")
         if name.startswith("kmod-usb"):
             errors.append(f"Forbidden USB kmod package enabled: {key}={val}")
         if name.startswith("luci-i18n-") and not name.endswith("-zh-cn") and val == "y":
             errors.append(f"Unexpected non-zh-cn i18n package selected: {key}={val}")
 
-    # Informational: package signing & ccache
-    for info_key in ("CONFIG_SIGNED_PACKAGES", "CONFIG_USE_APK", "CONFIG_CCACHE",
+    # Informational: package signing & optimization flags
+    for info_key in ("CONFIG_SIGNED_PACKAGES", "CONFIG_USE_APK",
                      "CONFIG_LUCI_JSMIN", "CONFIG_LUCI_UTMIN", "CONFIG_LUCI_CSSTIDY"):
         lines_out.append(f"[INFO] {info_key} = {cfg.get(info_key, 'ABSENT')}")
 
-    # List all selected packages and all luci packages
-    sel_pkgs = sorted(k[len("CONFIG_PACKAGE_"):] for k, v in cfg.items()
-                      if k.startswith("CONFIG_PACKAGE_") and v == "y")
+    # List all selected real packages and all luci packages
+    sel_pkgs = sorted(k[len("CONFIG_PACKAGE_"):] for k in all_pkg_keys
+                      if k.startswith("CONFIG_PACKAGE_") and cfg.get(k) == "y")
     luci_pkgs = sorted(k for k in sel_pkgs if k.startswith("luci"))
     lines_out.append(f"\nTotal selected CONFIG_PACKAGE_*=y count: {len(sel_pkgs)}")
     lines_out.append("Selected luci* packages (=y):")

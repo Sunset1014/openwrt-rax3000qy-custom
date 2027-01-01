@@ -35,10 +35,16 @@ done
 if find "$ROOTFS_DIR/lib/modules" -name '*ath11k_pci*' 2>/dev/null | grep -q .; then bad "ath11k_pci module present in rootfs!"; else ok "No ath11k_pci module in rootfs"; fi
 if find "$ROOTFS_DIR/lib/modules" \( -name '*dwc3*' -o -name '*usb*core*' \) 2>/dev/null | grep -q .; then bad "USB kernel modules present in rootfs!"; else ok "No USB kernel modules in rootfs"; fi
 
-# 2. Hostapd-only (no wpa_supplicant daemon)
+# 2. Hostapd-only (no wpa_supplicant daemon) & no unselected daemons
 [ -x "$ROOTFS_DIR/usr/sbin/hostapd" ] && ok "/usr/sbin/hostapd present" || bad "hostapd missing"
 [ ! -e "$ROOTFS_DIR/usr/sbin/wpa_supplicant" ] && ok "no /usr/sbin/wpa_supplicant" || bad "wpa_supplicant present!"
 [ ! -e "$ROOTFS_DIR/usr/sbin/wpad" ] && ok "no /usr/sbin/wpad" || bad "wpad present!"
+[ ! -e "$ROOTFS_DIR/usr/sbin/kresd" ] && ok "no knot-resolver kresd binary" || bad "kresd unexpectedly installed!"
+[ -x "$ROOTFS_DIR/usr/sbin/nft" ] && ok "/usr/sbin/nft (nftables-json) present" || bad "nft binary missing!"
+[ -x "$ROOTFS_DIR/usr/sbin/dnsmasq" ] && ok "/usr/sbin/dnsmasq present" || bad "dnsmasq missing!"
+for applet in mkswap swapon swapoff; do
+    if strings "$ROOTFS_DIR/bin/busybox" 2>/dev/null | grep -qx "$applet"; then ok "busybox has $applet applet"; else bad "busybox missing $applet applet!"; fi
+done
 
 # 3. LuCI pages, templates, themes, ACLs, i18n, no Lua runtime
 LUCI_FILES=(
