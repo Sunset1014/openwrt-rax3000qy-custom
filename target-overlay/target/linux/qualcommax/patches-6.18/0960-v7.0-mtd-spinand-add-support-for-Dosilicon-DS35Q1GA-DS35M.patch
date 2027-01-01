@@ -6,8 +6,9 @@ Subject: [PATCH] mtd: spinand: add support for Dosilicon DS35Q1GA/DS35M1GA
 Add Dosilicon SPI NAND support (DS35M1GA: mfr 0xE5, dummy readid 0x21, 2KiB page,
 64B OOB, ECC 4bit/512B) for CMCC RAX3000Q/QY units with Dosilicon flash.
 
-Chip table and ds35xx OOB layout from upstream v7.0 submission by Ahmed Naseef;
-context regenerated for Linux 6.18.71 manufacturer lists.
+Chip table and ds35xx OOB layout from upstream v7.0 submission by Ahmed Naseef.
+Context generated on top of OpenWrt generic backport/pending spinand patches
+(esmt 8c, HeYangTek, Etron additions) plus qualcommax 0412 readid patch.
 
 ---
 diff --git a/drivers/mtd/nand/spi/Makefile b/drivers/mtd/nand/spi/Makefile
@@ -16,9 +17,9 @@ diff --git a/drivers/mtd/nand/spi/Makefile b/drivers/mtd/nand/spi/Makefile
 @@ -1,5 +1,5 @@
  # SPDX-License-Identifier: GPL-2.0
  spinand-objs := core.o otp.o
--spinand-objs += alliancememory.o ato.o esmt.o fmsh.o foresee.o gigadevice.o macronix.o
-+spinand-objs += alliancememory.o ato.o dosilicon.o esmt.o fmsh.o foresee.o gigadevice.o macronix.o
- spinand-objs += micron.o paragon.o skyhigh.o toshiba.o winbond.o xtx.o
+-spinand-objs += alliancememory.o ato.o esmt.o etron.o fmsh.o foresee.o gigadevice.o heyangtek.o
++spinand-objs += alliancememory.o ato.o dosilicon.o esmt.o etron.o fmsh.o foresee.o gigadevice.o heyangtek.o
+ spinand-objs += macronix.o micron.o paragon.o skyhigh.o toshiba.o winbond.o xtx.o
  obj-$(CONFIG_MTD_SPI_NAND) += spinand.o
 diff --git a/drivers/mtd/nand/spi/core.c b/drivers/mtd/nand/spi/core.c
 --- a/drivers/mtd/nand/spi/core.c
@@ -28,9 +29,9 @@ diff --git a/drivers/mtd/nand/spi/core.c b/drivers/mtd/nand/spi/core.c
  	&alliancememory_spinand_manufacturer,
  	&ato_spinand_manufacturer,
 +	&dosilicon_spinand_manufacturer,
+ 	&esmt_8c_spinand_manufacturer,
  	&esmt_c8_spinand_manufacturer,
- 	&fmsh_spinand_manufacturer,
- 	&foresee_spinand_manufacturer,
+ 	&etron_spinand_manufacturer,
 diff --git a/drivers/mtd/nand/spi/dosilicon.c b/drivers/mtd/nand/spi/dosilicon.c
 new file mode 100644
 --- /dev/null
@@ -135,6 +136,6 @@ diff --git a/include/linux/mtd/spinand.h b/include/linux/mtd/spinand.h
  extern const struct spinand_manufacturer alliancememory_spinand_manufacturer;
  extern const struct spinand_manufacturer ato_spinand_manufacturer;
 +extern const struct spinand_manufacturer dosilicon_spinand_manufacturer;
+ extern const struct spinand_manufacturer esmt_8c_spinand_manufacturer;
  extern const struct spinand_manufacturer esmt_c8_spinand_manufacturer;
- extern const struct spinand_manufacturer fmsh_spinand_manufacturer;
- extern const struct spinand_manufacturer foresee_spinand_manufacturer;
+ extern const struct spinand_manufacturer etron_spinand_manufacturer;
