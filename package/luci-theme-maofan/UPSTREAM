@@ -1,0 +1,14 @@
+Upstream project: https://github.com/huladabang/luci-theme-maofan
+Upstream package: packages/luci-theme-maofan (pure theme only, version 1.3.6)
+Upstream commit:  40b6e5eb65d7a374562ecd3a6098d72fe1acdc88
+License: Apache-2.0 (see LICENSE and NOTICE in this directory)
+
+Local vendored changes (no daemons or dashboard dependencies added):
+1. Only packages/luci-theme-maofan is vendored; maofan-data / luci-app-maofan /
+   maofan-stun / nlbwmon / maofan-screen are NOT included (no collector daemon).
+2. header.ut: brand/home fallback links point to admin/status/overview instead
+   of admin/dashboard; the mf-settings-trigger button (which targets the absent
+   dashboard plugin settings dialog) is removed. theme.js already checks for
+   the element's presence.
+3. Added root/etc/config/maofan with wallpaper_mode 'local' so login uses local
+   built-in gradients without external Bing wallpaper fetches or /tmp caches.

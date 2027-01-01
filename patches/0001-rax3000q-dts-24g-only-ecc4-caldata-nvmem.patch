@@ -1,0 +1,160 @@
+--- a/target/linux/qualcommax/dts/ipq5018-rax3000q.dts
++++ b/target/linux/qualcommax/dts/ipq5018-rax3000q.dts
+@@ -4,7 +4,6 @@
+ 
+ #include "ipq5018.dtsi"
+ #include "ipq5018-ess.dtsi"
+-#include "ipq5018-qcn6122.dtsi"
+ 
+ #include <dt-bindings/gpio/gpio.h>
+ #include <dt-bindings/input/input.h>
+@@ -15,7 +14,6 @@
+ 	compatible = "cmcc,rax3000q", "qcom,ipq5018";
+ 
+ 	aliases {
+-		label-mac-device = <&gmac1>;
+ 
+ 		led-boot = &led_status_red;
+ 		led-failsafe = &led_status_blue;
+@@ -26,7 +24,7 @@
+ 	};
+ 
+ 	chosen {
+-		bootargs-append = " root=/dev/ubiblock0_1 swiotlb=1 coherent_pool=2M";
++		bootargs-append = " root=/dev/ubiblock0_1 ubi.mtd=rootfs swiotlb=1 coherent_pool=2M";
+ 		stdout-path = "serial0:115200n8";
+ 	};
+ 
+@@ -109,12 +107,18 @@
+ 	pinctrl-names = "default";
+ 	status = "okay";
+ 
+-	//GigaDevice GD5F1GQ5REYIG
++	/*
++	 * Flash variants: Dosilicon DS35M1GA (0xE5, 64B OOB) or GigaDevice
++	 * GD5F1GQ5REYIG. QPIC host ECC uses 4-bit per 512B step;
++	 * Dosilicon driver support is backported by target patch 0960.
++	 */
+ 	nand@0 {
+ 		compatible = "spi-nand";
+ 		reg = <0>;
+ 
+ 		nand-ecc-engine = <&qpic_nand>;
++		nand-ecc-step-size = <512>;
++		nand-ecc-strength = <4>;
+ 		nand-bus-width = <8>;
+ 
+ 		partitions {
+@@ -129,18 +133,10 @@
+ 					#address-cells = <1>;
+ 					#size-cells = <1>;
+ 
+-					// WAN MAC address
+-					macaddr_art_0: mac-address@0 {
+-						compatible = "mac-base";
+-						reg = <0x0 0x6>;
+-						#nvmem-cell-cells = <1>;
+-					};
+-
+-					// LAN MAC address
+-					macaddr_art_6: mac-address@6 {
+-						compatible = "mac-base";
+-						reg = <0x6 0x6>;
+-						#nvmem-cell-cells = <1>;
++					// Raw factory 2.4 GHz calibration data; loaded unchanged via nvmem.
++					caldata_ipq5018: calibration@1000 {
++						reg = <0x1000 0x20000>;
++						read-only;
+ 					};
+ 
+ 				};
+@@ -161,9 +157,6 @@
+ 	status = "okay";
+ 
+ 	phy-mode = "sgmii";
+-
+-	nvmem-cell-names = "mac-address";
+-	nvmem-cells = <&macaddr_art_6 (0)>;
+ 
+ 	fixed-link {
+ 		speed = <1000>;
+@@ -230,8 +223,6 @@
+ 				label = "wan";
+ 				phy-handle = <&qca8337_0>;
+ 
+-				nvmem-cells = <&macaddr_art_0 (0)>;
+-				nvmem-cell-names = "mac-address";
+ 			};
+ 
+ 			ethernet-port@2 {
+@@ -317,39 +308,40 @@
+ 	};
+ };
+ 
+-//256M RAM is too small for ath11k, so WiFi is disabled to prevent OOM.
++/*
++ * 2.4 GHz only on a 256 MB board (CMCC RAX3000Q / RAX3000QY):
++ * - ipq5018-qcn6122.dtsi is intentionally NOT included: no QCN6122 nodes, no
++ *   multi-PD rproc, and q6_region keeps its base 27 MiB single-PD size.
++ * - pcie1 (5 GHz PCIe controller) is explicitly disabled; QCN6102/6122 PCIe
++ *   radio boot-args from multi-PD profile are removed with the old block.
++ * - Single-PD Q6 firmware pair as on official main single-PD IPQ5018 boards.
++ * - FW memory mode 2 (low-memory profile); BDF comes from /lib/firmware board-2.bin
++ *   via qcom,calibration-variant = "CMCC-RAX3000Q".
++ * - Stock TZ keeps 4 MiB at 0x4ac00000 (ends at 0x4b000000 = start of q6_region).
++ * - Factory 2.4 GHz calibration via read-only nvmem cell (raw, never MAC-patched).
++ */
++&tz_region {
++	reg = <0x0 0x4ac00000 0x0 0x400000>;
++};
++
++&pcie1 {
++	status = "disabled";
++};
+ 
+ &q6v5_wcss {
+-	status = "disabled";
+-	/* The QCN6102 radio should map to UPD ID 2. Without       */
+-	/* bootargs, the firmware will expect it to be on UPD ID 3 */
+-
+-	boot-args = </*       type: */ 0x2 /* PCIE1 */
+-		     /*     length: */ 4
+-		     /*      PD id: */ 2
+-		     /* reset GPIO: */ 27
+-		     /*   reserved: */ 0 0>;
+-
++	status = "okay";
++	firmware-name = "ath11k/IPQ5018/hw1.0/q6_fw.mdt",
++			"ath11k/IPQ5018/hw1.0/m3_fw.mdt";
+ };
+ 
+ &wifi {
+-	// IPQ5018
+-	status = "disabled";
+-
+-	qcom,rproc = <&q6_wcss_pd1>;
++	status = "okay";
++
++	qcom,rproc = <&q6v5_wcss>;
+ 	qcom,calibration-variant = "CMCC-RAX3000Q";
+-	qcom,ath11k-fw-memory-mode = <1>;
+-	qcom,bdf-addr = <0x4c400000>;
+-};
+-
+-&wifi1 {
+-	// QCN6102 5G
+-	status = "disabled";
+-
+-	qcom,rproc = <&q6_wcss_pd2>;
+-	qcom,userpd-subsys-name = "q6v5_wcss_userpd2";
+-	qcom,calibration-variant = "CMCC-RAX3000Q";
+-	qcom,ath11k-fw-memory-mode = <1>;
+-	qcom,bdf-addr = <0x4d100000>;
+-	qcom,m3-dump-addr = <0x4df00000>;
+-};
++	qcom,ath11k-fw-memory-mode = <2>;
++	ieee80211-freq-limit = <2400000 2483000>;
++
++	nvmem-cells = <&caldata_ipq5018>;
++	nvmem-cell-names = "calibration";
++};

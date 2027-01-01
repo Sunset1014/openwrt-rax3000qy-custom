@@ -1,0 +1,21 @@
+--- a/target/linux/qualcommax/ipq50xx/base-files/lib/upgrade/platform.sh
++++ b/target/linux/qualcommax/ipq50xx/base-files/lib/upgrade/platform.sh
+@@ -198,9 +198,17 @@
+ 		nand_do_flash_file "$1" || nand_do_upgrade_failed
+ 		nand_do_upgrade_success
+ 		;;
++	cmcc,rax3000q)
++		# Single merged 110 MiB "rootfs" UBI partition (no rootfs_1 on this unit).
++		# Skip elecom_upgrade_prepare(), fw_setenv and remove_oem_ubi_volume so
++		# U-Boot env (mtd10), BOOTCONFIG, MIBIB and ART are never touched.
++		CI_UBIPART="rootfs"
++		CI_KERNPART="kernel"
++		CI_ROOTPART="rootfs"
++		nand_do_upgrade "$1"
++		;;
+ 	cmcc,mr3000d-ci|\
+ 	cmcc,pz-l8|\
+-	cmcc,rax3000q|\
+ 	elecom,wrc-x3000gs2|\
+ 	elecom,wrc-x3000gst2|\
+ 	iodata,wn-dax3000gr|\

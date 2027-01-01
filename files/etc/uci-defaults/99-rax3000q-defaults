@@ -1,0 +1,131 @@
+#!/bin/sh
+# Runs ONCE on first boot (removed by /etc/init.d/boot uci_apply_defaults on success).
+# Nothing secret is written here: Wi-Fi key, PPPoE credentials and root password
+# are applied locally over wired SSH after flashing.
+
+. /lib/functions.sh
+. /lib/functions/system.sh
+
+log() {
+	logger -t rax3000q-defaults "$*"
+}
+
+# --- 1. Deterministic locally-administered MACs derived from raw 2.4G ART caldata hash ---
+# ART offset 0x1000..0x20fff is factory calibration data (never modified, never patched into MAC).
+LAN_MAC=""
+ART_DEV="$(find_mtd_chardev "0:art" 2>/dev/null)"
+if [ -n "$ART_DEV" ] && [ -r "$ART_DEV" ]; then
+	CAL_HASH="$(dd if="$ART_DEV" bs=4096 skip=1 count=32 2>/dev/null | sha256sum | awk '{print $1}')"
+	if [ -n "$CAL_HASH" ]; then
+		PAIRS="$(echo "$CAL_HASH" | cut -c3-12 | sed 's/\(..\)/\1:/g;s/:$//')"
+		BASE_MAC="02:${PAIRS}"
+		LAN_MAC="$BASE_MAC"
+		WAN_MAC="$(macaddr_add "$BASE_MAC" 1)"
+		WLAN_MAC="$(macaddr_add "$BASE_MAC" 2)"
+	fi
+fi
+
+set_netdev_mac() {
+	# $1 = device name (eth0 / br-lan), $2 = mac
+	local dev="$1" mac="$2" s found=""
+	for s in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=device$/\1/p'); do
+		if [ "$(uci -q get network.$s.name)" = "$dev" ]; then
+			found="$s"
+			break
+		fi
+	done
+	[ -n "$found" ] || found="$(uci add network device)"
+	uci set network.$found.name="$dev"
+	uci set network.$found.macaddr="$mac"
+}
+
+if [ -n "$LAN_MAC" ]; then
+	uci -q get network.lan >/dev/null && uci set network.lan.macaddr="$LAN_MAC"
+	uci -q get network.wan >/dev/null && uci set network.wan.macaddr="$WAN_MAC"
+	set_netdev_mac "eth0" "$LAN_MAC"
+	uci commit network
+	log "Set deterministic LAN=$LAN_MAC WAN=$WAN_MAC WLAN=$WLAN_MAC"
+else
+	WLAN_MAC=""
+	log "WARNING: could not read ART calibration for MAC seed; leaving network MAC defaults"
+fi
+
+# --- 2. Normalize 2.4 GHz wireless profile (single radio, disabled until post-flash key) ---
+WPATH=""
+for phydir in /sys/class/ieee80211/phy*; do
+	[ -e "$phydir" ] || continue
+	P="$(readlink -f "$phydir" 2>/dev/null)"
+	case "$P" in
+		/sys/devices/*)
+			WPATH="${P#/sys/devices/}"
+			break
+			;;
+	esac
+done
+[ -n "$WPATH" ] || WPATH="platform/soc@0/c000000.wifi"
+
+while uci -q delete wireless.@wifi-device[0] >/dev/null 2>&1; do :; done
+while uci -q delete wireless.@wifi-iface[0] >/dev/null 2>&1; do :; done
+
+uci set wireless.radio0=wifi-device
+uci set wireless.radio0.type='mac80211'
+uci set wireless.radio0.path="$WPATH"
+uci set wireless.radio0.band='2g'
+uci set wireless.radio0.channel='1'
+uci set wireless.radio0.htmode='HE20'
+uci set wireless.radio0.country='CN'
+uci set wireless.radio0.disabled='1'
+
+uci set wireless.default_radio0=wifi-iface
+uci set wireless.default_radio0.device='radio0'
+uci set wireless.default_radio0.network='lan'
+uci set wireless.default_radio0.mode='ap'
+uci set wireless.default_radio0.ssid='762_2.4G'
+uci set wireless.default_radio0.encryption='none'
+[ -n "$WLAN_MAC" ] && uci set wireless.default_radio0.macaddr="$WLAN_MAC"
+uci commit wireless
+
+# --- 3. Software flow offload ON, hardware flow offload OFF ---
+if uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
+	uci set firewall.@defaults[0].flow_offloading='1'
+	uci set firewall.@defaults[0].flow_offloading_hw='0'
+	uci commit firewall
+fi
+
+# --- 4. LuCI language and default theme (bootstrap remains installed as fallback) ---
+uci set luci.main.lang='zh-cn'
+uci set luci.main.mediaurlbase='/luci-static/maofan'
+uci -q set luci.themes.Maofan='/luci-static/maofan'
+uci -q set luci.themes.Bootstrap='/luci-static/bootstrap'
+uci commit luci
+
+# --- 5. Status LED as running indicator (prefer non-WAN/non-LAN blue or status LED) ---
+LED_NAME=""
+for cand in /sys/class/leds/*; do
+	[ -e "$cand" ] || continue
+	n="$(basename "$cand")"
+	case "$n" in
+		*wan*|*WAN*|*lan*|*LAN*) continue ;;
+	esac
+	case "$n" in
+		*blue*|*status*|*Status*) LED_NAME="$n"; break ;;
+	esac
+	[ -n "$LED_NAME" ] || LED_NAME="$n"
+done
+if [ -n "$LED_NAME" ]; then
+	s=""
+	for es in $(uci -q show system | sed -n 's/^system\.\([^.=]*\)=led$/\1/p'); do
+		if [ "$(uci -q get system.$es.sysfs)" = "$LED_NAME" ]; then
+			s="$es"
+			break
+		fi
+	done
+	[ -n "$s" ] || s="$(uci add system led)"
+	uci set system.$s.name='Status-Running'
+	uci set system.$s.sysfs="$LED_NAME"
+	uci set system.$s.trigger='default-on'
+	uci commit system
+	log "Enabled default-on indicator on LED $LED_NAME"
+fi
+
+exit 0

@@ -1,0 +1,23 @@
+# Lightweight userspace thermal guard for CMCC RAX3000Q/QY (2.4 GHz ath11k).
+# cur_state of ath11k_thermal cooling device == TX duty-cycle OFF percent (0 = off/unthrottled).
+# Normal operation keeps cur_state=0 (zero performance loss). Thresholds are in degrees C.
+
+config thermal_guard 'main'
+	option enabled '1'
+	option interval '30'
+	option hysteresis '5'
+
+	# SoC tsens max temperature thresholds (cpu/top-glue/gephy/ubi32 zones)
+	option soc_t1 '92'
+	option soc_t2 '96'
+	option soc_t3 '100'
+
+	# 2.4 GHz radio ath11k_hwmon temperature thresholds
+	option wifi_t1 '88'
+	option wifi_t2 '93'
+	option wifi_t3 '97'
+
+	# Duty-cycle OFF percentages written to cur_state when triggered
+	option l1_pct '15'
+	option l2_pct '35'
+	option l3_pct '60'

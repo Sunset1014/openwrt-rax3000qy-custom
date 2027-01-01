@@ -1,0 +1,15 @@
+--- a/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
++++ b/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
+@@ -16,6 +16,12 @@
+ 		wlan_mac=$(cat /proc/device-tree/chosen/macwlan)
+ 		ath11k_patch_mac $wlan_mac 0
+ 		ath11k_set_macflag
++		;;
++	cmcc,rax3000q)
++		# Fallback when the DTS nvmem cell is unavailable: raw extract ONLY.
++		# Never patch MAC/macflag into this blob (bytes 0x0e-0x13 are RF tables
++		# and patching asserts Q6 phyrf_reset.c with WMI ready timeout -110).
++		caldata_extract "0:art" 0x1000 0x20000
+ 		;;
+ 	cmcc,mr3000d-ci)
+ 		caldata_extract "0:art" 0x1000 0x20000
