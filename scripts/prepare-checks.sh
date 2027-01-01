@@ -114,9 +114,18 @@ grep -q "dosilicon_spinand_manufacturer" "$LINUX_DIR/include/linux/mtd/spinand.h
 grep -q "dosilicon_spinand_manufacturer" "$LINUX_DIR/drivers/mtd/nand/spi/core.c"
 echo "Dosilicon sources confirmed present in patched kernel tree."
 
-GCC_BIN="$(ls -1 staging_dir/toolchain-*/bin/aarch64-*-gcc | head -n1)"
-CROSS="${GCC_BIN%-gcc}"
-echo "Cross compile prefix: $CROSS"
+GCC_BIN=""
+for g in "$OPENWRT_DIR"/staging_dir/toolchain-*/bin/aarch64-openwrt-linux-gcc; do
+    if [ -x "$g" ]; then GCC_BIN="$g"; break; fi
+done
+[ -n "$GCC_BIN" ] || { echo "Cross gcc aarch64-openwrt-linux-gcc not found!" >&2; false; }
+# CROSS_COMPILE must be absolute path prefix WITH trailing '-' (kernel appends gcc/cpp directly)
+CROSS="$(cd "$(dirname "$GCC_BIN")" && pwd)/$(basename "${GCC_BIN%-gcc}")-"
+[ -x "${CROSS}gcc" ] || { echo "Cross gcc not executable at ${CROSS}gcc" >&2; false; }
+CPP_BIN="${CROSS}cpp"
+[ -x "$CPP_BIN" ] || CPP_BIN="${CROSS}musl-cpp"
+[ -x "$CPP_BIN" ] || { echo "Cross cpp not found for prefix $CROSS" >&2; false; }
+echo "Cross CROSS_COMPILE prefix: $CROSS (cpp=$CPP_BIN)"
 
 make -C "$LINUX_DIR" ARCH=arm64 CROSS_COMPILE="$CROSS" modules_prepare scripts_dtc -j"$JOBS" 2>&1 | tee "$LOGS/kernel-modules-prepare.log"
 make -C "$LINUX_DIR" ARCH=arm64 CROSS_COMPILE="$CROSS" drivers/mtd/nand/spi/dosilicon.o 2>&1 | tee "$LOGS/dosilicon-build.log"
@@ -131,7 +140,7 @@ BOARD_DTS="$OPENWRT_DIR/target/linux/qualcommax/dts/ipq5018-rax3000q.dts"
 [ -f "$BOARD_DTS" ] || { echo "Board DTS not found: $BOARD_DTS" >&2; false; }
 
 # Exact flags from include/image.mk Image/BuildDTB/sub + subtarget DTS_DIR=.../qcom (ipq50xx.mk)
-"${CROSS}cpp" -nostdinc -x assembler-with-cpp \
+"$CPP_BIN" -nostdinc -x assembler-with-cpp \
     -I"$DTS_DIR" \
     -I"$DTS_DIR/include" \
     -I"$LINUX_DIR/include/" \
@@ -144,6 +153,9 @@ BOARD_DTS="$OPENWRT_DIR/target/linux/qualcommax/dts/ipq5018-rax3000q.dts"
 "$LINUX_DIR/scripts/dtc/dtc" -O dtb \
     -i"$(dirname "$BOARD_DTS")" \
     -i"$DTS_DIR" \
+    -Wno-interrupt_provider \
+    -Wno-unique_unit_address \
+    -Wno-unit_address_vs_reg \
     -Wno-avoid_unnecessary_addr_size \
     -Wno-alias_paths \
     -Wno-graph_child_address \
