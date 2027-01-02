@@ -24,8 +24,8 @@ jobs:
     timeout-minutes: 240
     env:
       OPENWRT_DIR: /home/runner/openwrt
-      REF_TAG: ${{ inputs.release_tag }}
-      EXTRA_PACKAGES: ${{ inputs.extra_packages }}
+      REF_TAG: ${{ inputs.release_tag || 'build-r15-a1' }}
+      EXTRA_PACKAGES: ${{ inputs.extra_packages || 'iperf3 ethtool' }}
     steps:
     - name: Checkout customization repository
       uses: actions/checkout@v4
