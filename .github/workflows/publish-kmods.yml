@@ -1,0 +1,154 @@
+name: Publish signed kmod repo (gh-pages only)
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing Release tag whose config.buildinfo and kernel version this kmod build must match exactly
+        type: string
+        default: build-r15-a1
+      extra_packages:
+        description: Exact extra_packages string used by that Release build
+        type: string
+        default: 'iperf3 ethtool'
+permissions:
+  contents: write
+concurrency:
+  group: rax3000qy-kmods-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  publish-kmods:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      OPENWRT_DIR: /home/runner/openwrt
+      REF_TAG: ${{ inputs.release_tag }}
+      EXTRA_PACKAGES: ${{ inputs.extra_packages }}
+    steps:
+    - name: Checkout customization repository
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: Free disk space
+      run: |
+        set -eux
+        df -h
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+        sudo rm -rf /usr/share/swift /opt/microsoft /opt/az || true
+        docker system prune -af || true
+        df -h
+    - name: Install OpenWrt build dependencies
+      run: |
+        set -eu
+        sudo apt-get update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          autoconf automake bash bc bison build-essential bzip2 ccache cmake cpio curl \
+          device-tree-compiler flex gawk gettext git gperf help2man libelf-dev \
+          libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev \
+          libpython3-dev libreadline-dev libssl-dev libtool libzstd-dev make patch perl \
+          python3 python3-dev python3-setuptools rsync squashfs-tools subversion swig \
+          texinfo time unzip wget xsltproc zip zlib1g-dev u-boot-tools file fakeroot
+        python3 --version
+        git --version
+    - name: Restore OpenWrt download directory (dl) cache
+      id: dl-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: /home/runner/openwrt/dl
+        key: openwrt-dl-rax3000qy-v1
+    - name: Restore persistent apk signing keypair (must hit cache)
+      id: apkkeys
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          /home/runner/openwrt/private-key.pem
+          /home/runner/openwrt/public-key.pem
+        key: openwrt-rax3000qy-apk-keypair-v1
+    - name: Assert apk signing keypair cache hit
+      run: |
+        set -eu
+        if [ "${{ steps.apkkeys.outputs.cache-hit }}" != "true" ]; then
+          echo "APK keypair cache miss - refusing to generate keys that differ from firmware public key!" >&2
+          exit 1
+        fi
+        ls -la /home/runner/openwrt/private-key.pem /home/runner/openwrt/public-key.pem
+    - name: Prepare source, apply patches, fetch pinned feeds, seed & verify .config
+      timeout-minutes: 45
+      run: |
+        bash scripts/prepare-source.sh
+    - name: Restore host tools & cross toolchain build cache
+      id: tools-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          /home/runner/openwrt/staging_dir/host
+          /home/runner/openwrt/staging_dir/toolchain-*
+          /home/runner/openwrt/staging_dir/.prepared
+          /home/runner/openwrt/build_dir/host
+          /home/runner/openwrt/build_dir/toolchain-*
+        key: openwrt-tools-tc-v1-dc90bac4ce4525d56c87a16a49ea81c9a59a40aa-ipq50xx
+    - name: Build host tools and cross toolchain (skip if restored from cache)
+      timeout-minutes: 70
+      run: |
+        set -euo pipefail
+        cd "$OPENWRT_DIR"
+        make tools/compile -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/tools-tc.log"
+        make toolchain/compile -j"$(nproc)" 2>&1 | tee -a "$GITHUB_WORKSPACE/tools-tc.log"
+    - name: Build packages to produce kmod .apk files (same config as Release)
+      timeout-minutes: 180
+      run: |
+        set -o pipefail
+        cd "$OPENWRT_DIR"
+        make -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/kmods-build.log" || {
+          echo "Parallel build failed, retrying serial make -j1 V=s..."
+          make -j1 V=s 2>&1 | tee -a "$GITHUB_WORKSPACE/kmods-build.log"
+        }
+    - name: Verify built .config and kernel version match Release before publishing
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/refrel"
+        gh release download "$REF_TAG" --repo "$GITHUB_REPOSITORY" \
+          -p 'config.buildinfo' -p 'diffconfig' -p '*.manifest' -p 'openwrt-source-commit.txt' \
+          --dir "$RUNNER_TEMP/refrel"
+        cd "$OPENWRT_DIR"
+        if ! cmp -s .config "$RUNNER_TEMP/refrel/config.buildinfo"; then
+          echo "ERROR: Built .config differs from Release $REF_TAG config.buildinfo!" >&2
+          diff -u "$RUNNER_TEMP/refrel/config.buildinfo" .config | head -n 100 || true
+          exit 1
+        fi
+        echo "OK: .config is byte-for-byte identical to Release $REF_TAG config.buildinfo."
+        SRC_HEAD="$(git rev-parse HEAD)"
+        REL_SRC="$(tr -d '\r\n' < "$RUNNER_TEMP/refrel/openwrt-source-commit.txt")"
+        [ "$SRC_HEAD" = "$REL_SRC" ] || { echo "OpenWrt source commit mismatch: $SRC_HEAD != $REL_SRC" >&2; exit 1; }
+        echo "OK: OpenWrt source commit matches: $SRC_HEAD"
+
+        KVER_FILE="$(find "$OPENWRT_DIR/staging_dir" -maxdepth 2 -name kernel.version | head -n1)"
+        [ -n "$KVER_FILE" ] || { echo "staging_dir kernel.version not found!" >&2; exit 1; }
+        KVER="$(tr -d '\r\n' < "$KVER_FILE")"
+        MFILE="$(find "$RUNNER_TEMP/refrel" -maxdepth 1 -name '*.manifest' | head -n1)"
+        [ -n "$MFILE" ] || { echo "Release manifest not found!" >&2; exit 1; }
+        REL_KVER="$(sed -n 's/^kernel - //p' "$MFILE")"
+        REL_KVER="$(echo "$REL_KVER" | tail -n1 | tr -d '\r\n')"
+        echo "Built kernel version : $KVER"
+        echo "Release kernel ver   : $REL_KVER"
+        [ -n "$KVER" ] && [ "$KVER" = "$REL_KVER" ] || {
+          echo "ERROR: Kernel version (vermagic) mismatch with Release $REF_TAG - refusing to publish kmods!" >&2
+          exit 1
+        }
+        echo "All Release consistency gates passed."
+    - name: Publish signed kmod repository to gh-pages
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        bash scripts/publish-pages.sh
+    - name: Upload build logs on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: kmods-publish-failure-logs-${{ github.run_id }}
+        path: |
+          ${{ github.workspace }}/kmods-build.log
+          ${{ github.workspace }}/tools-tc.log
+        if-no-files-found: ignore
+        retention-days: 7
