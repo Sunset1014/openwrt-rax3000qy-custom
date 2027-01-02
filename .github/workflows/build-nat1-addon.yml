@@ -1,5 +1,8 @@
 name: Build NAT1 fullcone addon (signed, no reflash)
 on:
+  push:
+    branches:
+      - feat/nat1-addon-build
   workflow_dispatch:
     inputs:
       release_tag:
