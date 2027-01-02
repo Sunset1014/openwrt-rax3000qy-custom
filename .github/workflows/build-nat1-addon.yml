@@ -134,6 +134,11 @@ jobs:
         cd "$OPENWRT_DIR"
         make tools/compile -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/tools-tc.log"
         make toolchain/compile -j"$(nproc)" 2>&1 | tee -a "$GITHUB_WORKSPACE/tools-tc.log"
+        echo "=== Pre-compiling kernel tree first to verify target kmod quickly ==="
+        make target/linux/compile -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/kernel-build.log"
+        echo "=== Quick standalone compile check of kmod-nft-fullcone ==="
+        make package/nat1-fullcone/compile -j1 V=s 2>&1 | tee "$GITHUB_WORKSPACE/nat1-kmod-quick.log"
+        echo "=== Proceeding with full package build ==="
         make -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/nat1-build.log" || {
           echo "Parallel build failed, retrying serial make -j1 V=s..."
           make -j1 V=s 2>&1 | tee -a "$GITHUB_WORKSPACE/nat1-build.log"

@@ -1,0 +1,71 @@
+--- a/src/nft_ext_fullcone.c
++++ b/src/nft_ext_fullcone.c
+@@ -33,13 +33,15 @@
+ 				  struct nf_nat_range *range);
+ #endif
+ 
++#ifdef CONFIG_NF_CONNTRACK_EVENTS
+ #ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
+ struct notifier_block ct_event_notifier;
+ #else
+ struct nf_ct_event_notifier ct_event_notifier;
+ #endif
++int ct_event_notifier_registered = 0;
++#endif
+ static DEFINE_MUTEX(nf_ct_net_event_lock);
+-int ct_event_notifier_registered = 0;
+ 
+ int module_refer_count = 0;
+ 
+@@ -64,6 +66,7 @@
+ 	[NFTA_FULLCONE_REG_PROTO_MAX] = {.type = NLA_U32 },
+ };
+ 
++#ifdef CONFIG_NF_CONNTRACK_EVENTS
+ /* conntrack destroy event callback function */
+ #ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
+ static int ct_event_cb(struct notifier_block *this, unsigned long events, void *ptr)
+@@ -120,6 +123,8 @@
+ 	return 0;
+ }
+ #endif
++
++#endif /* CONFIG_NF_CONNTRACK_EVENTS */
+ 
+ #if ((LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 184)) && \
+      (LINUX_VERSION_CODE <  KERNEL_VERSION(6, 2, 0))) || \
+@@ -206,6 +211,7 @@
+ 	pr_debug("nft_fullcone_init(): module_refer_count is now %d\n", module_refer_count);
+ 
+ 	if (module_refer_count == 1) {
++#ifdef CONFIG_NF_CONNTRACK_EVENTS
+ #ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS
+ 		ct_event_notifier.notifier_call = ct_event_cb;
+ #elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
+@@ -230,7 +236,7 @@
+ 			ct_event_notifier_registered = 1;
+ 			pr_debug("nft_fullcone_init(): ct_event_notifier registered\n");
+ 		}
+-
++#endif /* CONFIG_NF_CONNTRACK_EVENTS */
+ 	}
+ 
+ 	mutex_unlock(&nf_ct_net_event_lock);
+@@ -307,6 +313,7 @@
+ 	pr_debug("nft_fullcone_common_destory(): module_refer_count is now %d\n", module_refer_count);
+ 
+ 	if (module_refer_count == 0) {
++#ifdef CONFIG_NF_CONNTRACK_EVENTS
+ 		if (ct_event_notifier_registered) {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0) && !defined(CONFIG_NF_CONNTRACK_CHAIN_EVENTS)
+ 			nf_conntrack_unregister_notifier(ctx->net);
+@@ -316,8 +323,8 @@
+ 			ct_event_notifier_registered = 0;
+ 
+ 			pr_debug("nft_fullcone_common_destory(): ct_event_notifier unregistered\n");
+-
+ 		}
++#endif /* CONFIG_NF_CONNTRACK_EVENTS */
+ 	}
+ 
+ 	mutex_unlock(&nf_ct_net_event_lock);

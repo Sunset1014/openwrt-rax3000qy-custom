@@ -29,7 +29,7 @@ define KernelPackage/nft-fullcone/Description
 endef
 
 define Build/Compile
-	+$(KERNEL_MAKE) M="$(PKG_BUILD_DIR)/src" modules
+	+$(KERNEL_MAKE) M="$(PKG_BUILD_DIR)/src" KCFLAGS="-Wno-error" modules
 endef
 
 $(eval $(call KernelPackage,nft-fullcone))
