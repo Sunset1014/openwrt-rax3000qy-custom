@@ -17,12 +17,17 @@ cd "$OPENWRT_DIR"
 APK_BIN="$OPENWRT_DIR/staging_dir/host/bin/apk"
 [ -x "$APK_BIN" ] || { echo "host apk tool missing at $APK_BIN" >&2; exit 1; }
 
-ARCH_PACKAGES="$(make -s -C "$OPENWRT_DIR" TOPDIR="$OPENWRT_DIR" -f - print-arch <<'EOF'
+ARCH_DIR="$(find bin/packages -mindepth 1 -maxdepth 1 -type d | head -n1)"
+if [ -n "$ARCH_DIR" ]; then
+    ARCH_PACKAGES="$(basename "$ARCH_DIR")"
+else
+    ARCH_PACKAGES="$(make -s -C "$OPENWRT_DIR" TOPDIR="$OPENWRT_DIR" -f - print-arch <<'EOF'
 include rules.mk
 print-arch:
 	@echo $(ARCH_PACKAGES)
 EOF
 )"
+fi
 ARCH_PACKAGES="$(echo "$ARCH_PACKAGES" | tail -n1 | tr -d '[:space:]')"
 echo "ARCH_PACKAGES=$ARCH_PACKAGES"
 [ -n "$ARCH_PACKAGES" ] || { echo "Failed to resolve ARCH_PACKAGES" >&2; exit 1; }

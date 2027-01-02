@@ -184,19 +184,19 @@ jobs:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         set -euo pipefail
-        cd "$OPENWRT_DIR"
         TAG="build-r${{ github.run_number }}-a${{ github.run_attempt }}"
         TITLE="CMCC RAX3000QY 2.4G-only OpenWrt (r${{ github.run_number }})"
         cat > "$RUNNER_TEMP/notes.md" <<'EOF'
         基于官方 OpenWrt main 锁定 commit `dc90bac4ce4525d56c87a16a49ea81c9a59a40aa`（内核 6.18.71）。2.4G-only（IPQ5018 ath11k，硬件关闭 5G QCN6122），纯官方 host 网络栈 + DSA，无 NSS 驱动/队列内存开销。
-
+        
         **刷机说明（重要）：**
-        - **首次刷机**：进现有 U-Boot 网页，**只上传 `*-factory.ubi`**（约 20MB，首字节 `UBI#`）。切勿上传 sysupgrade.bin 或 raw MTD 备份；切勿点 U-Boot update / ART update 按钮。
+        - **首次刷机**：进现有 U-Boot 网页，**只上传 `*-factory.ubi`**（约 12.5–13MiB，首字节 `UBI#`）。切勿上传 sysupgrade.bin 或 raw MTD 备份；切勿点 U-Boot update / ART update 按钮。
         - **后续升级**：进入本固件后用 `*-sysupgrade.bin`（已修复单 rootfs UBI 分区升级逻辑，不写 U-Boot env）。
         - 固件不含任何 PPPoE 账号密码、Wi-Fi 密码或 root 密码；刷后请通过有线 LAN SSH 本地配置。
         - 校验文件：`SHA256SUMS`；软件包版本清单：`*.manifest`；完整配置：`config.buildinfo`。
         EOF
-        gh release create "$TAG" release-out/* --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md" --target "$GITHUB_SHA"
+        ls -la "$GITHUB_WORKSPACE"/release-out/
+        gh release create "$TAG" "$GITHUB_WORKSPACE"/release-out/* --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md" --target "$GITHUB_SHA"
     - name: Publish signed apk kmod repository to gh-pages
       if: inputs.prepare_only == false && inputs.publish_pages == true
       env:
