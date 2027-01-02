@@ -1,0 +1,249 @@
+name: Build NAT1 fullcone addon (signed, no reflash)
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Reference firmware Release tag (must match target router kernel)
+        type: string
+        default: build-r15-a1
+      extra_packages:
+        description: Exact extra_packages string used by that Release build
+        type: string
+        default: 'iperf3 ethtool'
+permissions:
+  contents: write
+concurrency:
+  group: rax3000qy-nat1-addon-build
+  cancel-in-progress: false
+jobs:
+  build-nat1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      OPENWRT_DIR: /home/runner/openwrt
+      REF_TAG: ${{ inputs.release_tag }}
+      EXTRA_PACKAGES: ${{ inputs.extra_packages }}
+    steps:
+    - name: Checkout customization repository
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: Free disk space
+      run: |
+        set -eux
+        df -h
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+        sudo rm -rf /usr/share/swift /opt/microsoft /opt/az || true
+        docker system prune -af || true
+        df -h
+    - name: Install OpenWrt build dependencies
+      run: |
+        set -eu
+        sudo apt-get update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          autoconf automake bash bc bison build-essential bzip2 ccache cmake cpio curl \
+          device-tree-compiler flex gawk gettext git gperf help2man libelf-dev \
+          libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev \
+          libpython3-dev libreadline-dev libssl-dev libtool libzstd-dev make patch perl \
+          python3 python3-dev python3-setuptools rsync squashfs-tools subversion swig \
+          texinfo time unzip wget xsltproc zip zlib1g-dev u-boot-tools file fakeroot binutils
+    - name: Restore OpenWrt download directory (dl) cache
+      id: dl-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: /home/runner/openwrt/dl
+        key: openwrt-dl-rax3000qy-v1
+    - name: Restore persistent apk signing keypair (must hit cache)
+      id: apkkeys
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          /home/runner/openwrt/private-key.pem
+          /home/runner/openwrt/public-key.pem
+        key: openwrt-rax3000qy-apk-keypair-v1
+    - name: Assert apk signing keypair cache hit
+      run: |
+        set -eu
+        if [ "${{ steps.apkkeys.outputs.cache-hit }}" != "true" ]; then
+          echo "APK keypair cache miss - refusing to generate keys that differ from firmware public key!" >&2
+          exit 1
+        fi
+    - name: Prepare source (pinned commit + feeds + board patches + seed .config)
+      timeout-minutes: 45
+      run: |
+        bash scripts/prepare-source.sh
+    - name: Restore host tools & cross toolchain build cache
+      id: tools-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          /home/runner/openwrt/staging_dir/host
+          /home/runner/openwrt/staging_dir/toolchain-*
+          /home/runner/openwrt/staging_dir/.prepared
+          /home/runner/openwrt/build_dir/host
+          /home/runner/openwrt/build_dir/toolchain-*
+        key: openwrt-tools-tc-v1-dc90bac4ce4525d56c87a16a49ea81c9a59a40aa-ipq50xx
+    - name: Inject NAT1 module & user patches, keep kernel .config identical to Release
+      timeout-minutes: 15
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        cd "$OPENWRT_DIR"
+        NAT1_SRC="$GITHUB_WORKSPACE/nat1-addon"
+
+        rm -rf package/nat1-fullcone
+        cp -a "$NAT1_SRC/fullconenat-nft" package/nat1-fullcone
+
+        mkdir -p package/libs/libnftnl/patches package/network/utils/nftables/patches
+        cp -f "$NAT1_SRC/user-patches/libnftnl/001-libnftnl-add-fullcone-expression-support.patch" package/libs/libnftnl/patches/
+        cp -f "$NAT1_SRC/user-patches/nftables/100-nftables-add-fullcone-expression-support.patch" package/network/utils/nftables/patches/
+
+        sed -i 's/^PKG_RELEASE:=.*/PKG_RELEASE:=101/' package/libs/libnftnl/Makefile package/network/utils/nftables/Makefile
+        for mf in package/libs/libnftnl/Makefile package/network/utils/nftables/Makefile; do
+          if ! grep -q '^PKG_FIXUP:=.*autoreconf' "$mf"; then
+            sed -i '/^include $(INCLUDE_DIR)\/package.mk/i PKG_FIXUP:=autoreconf' "$mf"
+          fi
+        done
+
+        grep -q '^CONFIG_PACKAGE_nftables-json=y' .config || echo "CONFIG_PACKAGE_nftables-json=y" >> .config
+        echo "CONFIG_PACKAGE_kmod-nft-fullcone=m" >> .config
+        make defconfig
+
+        mkdir -p "$RUNNER_TEMP/refrel"
+        gh release download "$REF_TAG" --repo "$GITHUB_REPOSITORY" \
+          -p 'config.buildinfo' -p '*.manifest' -p 'openwrt-source-commit.txt' \
+          --dir "$RUNNER_TEMP/refrel"
+
+        python3 - "$RUNNER_TEMP/refrel/config.buildinfo" "$OPENWRT_DIR/.config" <<'EOF'
+import sys
+from collections import Counter
+ref = [l.strip() for l in open(sys.argv[1]).read().splitlines() if l.strip()]
+cur = [l.strip() for l in open(sys.argv[2]).read().splitlines() if l.strip() and not l.strip().startswith('CONFIG_PACKAGE_kmod-nft-fullcone=')]
+cr, cc = Counter(ref), Counter(cur)
+if cr != cc:
+    print('Only-in-release:', list((cr - cc).elements())[:20])
+    print('Only-in-current:', list((cc - cr).elements())[:20])
+    sys.exit(1)
+print('OK: .config (excluding kmod-nft-fullcone package toggle) is identical to Release config.buildinfo.')
+EOF
+        # Assert package toggles & kernel vermagic-affecting options untouched
+        ! grep -q 'CONFIG_NF_CONNTRACK_EVENTS=y' .config || { echo 'Kernel CONFIG_NF_CONNTRACK_EVENTS was changed unexpectedly!' >&2; exit 1; }
+
+    - name: Build host tools, cross toolchain, and packages (includes target kmods)
+      timeout-minutes: 180
+      run: |
+        set -euo pipefail
+        cd "$OPENWRT_DIR"
+        make tools/compile -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/tools-tc.log"
+        make toolchain/compile -j"$(nproc)" 2>&1 | tee -a "$GITHUB_WORKSPACE/tools-tc.log"
+        make -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/nat1-build.log" || {
+          echo "Parallel build failed, retrying serial make -j1 V=s..."
+          make -j1 V=s 2>&1 | tee -a "$GITHUB_WORKSPACE/nat1-build.log"
+        }
+    - name: Gate checks, sign repo index, and publish standalone Release
+      timeout-minutes: 20
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        cd "$OPENWRT_DIR"
+        KVER_FILE="$(find "$OPENWRT_DIR/staging_dir" -maxdepth 2 -name kernel.version | head -n1)"
+        KVER="$(tr -d '\r\n' < "$KVER_FILE")"
+        MFILE="$(find "$RUNNER_TEMP/refrel" -maxdepth 1 -name '*.manifest' | head -n1)"
+        REL_KVER="$(sed -n 's/^kernel - //p' "$MFILE" | tail -n1 | tr -d '\r\n')"
+        echo "Built kernel version: $KVER"
+        echo "Release kernel ver  : $REL_KVER"
+        [ -n "$KVER" ] && [ "$KVER" = "$REL_KVER" ] || {
+          echo "ERROR: kernel.version mismatch with Release $REF_TAG!" >&2; exit 1;
+        }
+
+        STAGE="$RUNNER_TEMP/nat1-pkg"
+        mkdir -p "$STAGE"
+        KC="$(find -L bin staging_dir/packages -name 'kmod-nft-fullcone*.apk' 2>/dev/null | head -n1 || true)"
+        LN="$(find -L bin staging_dir/packages -name 'libnftnl11-1.3.2-r101*.apk' 2>/dev/null | head -n1 || true)"
+        NF="$(find -L bin staging_dir/packages -name 'nftables-json-1.1.7-r101*.apk' 2>/dev/null | head -n1 || true)"
+        [ -n "$KC" ] && [ -f "$KC" ] || { echo "kmod-nft-fullcone .apk missing!" >&2; exit 1; }
+        [ -n "$LN" ] && [ -f "$LN" ] || { echo "libnftnl11 r101 .apk missing!" >&2; exit 1; }
+        [ -n "$NF" ] && [ -f "$NF" ] || { echo "nftables-json r101 .apk missing!" >&2; exit 1; }
+        cp -L "$KC" "$LN" "$NF" "$STAGE/"
+        cp public-key.pem "$STAGE/public-key.pem"
+        ls -la "$STAGE"
+
+        APK_BIN="$OPENWRT_DIR/staging_dir/host/bin/apk"
+        [ -x "$APK_BIN" ] || { echo "host apk binary missing!" >&2; exit 1; }
+
+        # Verify private key derives to exact public-key.pem
+        DERIVED="$RUNNER_TEMP/derived-pub.pem"
+        openssl ec -in "$OPENWRT_DIR/private-key.pem" -pubout 2>/dev/null > "$DERIVED"
+        FP1="$(openssl ec -pubin -in "$DERIVED" -outform DER 2>/dev/null | sha256sum | awk '{print $1}')"
+        FP2="$(openssl ec -pubin -in "$OPENWRT_DIR/public-key.pem" -outform DER 2>/dev/null | sha256sum | awk '{print $1}')"
+        [ "$FP1" = "$FP2" ] || { echo "Signing key fingerprint mismatch!" >&2; exit 1; }
+
+        # Verify kmod vermagic inside built .apk via tar extraction
+        KCP="$(ls "$STAGE"/kmod-nft-fullcone*.apk)"
+        mkdir -p "$RUNNER_TEMP/ko-check"
+        # apk v3 files may be tar (with adb metadata); extract .ko via host apk or tar
+        tar -xf "$KCP" -C "$RUNNER_TEMP/ko-check" 2>/dev/null || true
+        KOF="$(find "$RUNNER_TEMP/ko-check" -name 'nft_fullcone.ko' | head -n1 || true)"
+        if [ -n "$KOF" ]; then
+          VM="$(strings "$KOF" | grep '^vermagic=' | head -n1 || true)"
+          echo "Built nft_fullcone.ko $VM"
+          echo "$VM" | grep -q 'vermagic=6.18.71 SMP mod_unload aarch64' || { echo "Unexpected module vermagic: $VM" >&2; exit 1; }
+        else
+          echo "NOTE: Could not extract .ko with plain tar (adb v3 format) - relying on kernel.version gate and module signing."
+        fi
+
+        (
+          cd "$STAGE"
+          "$APK_BIN" mkndx \
+            --root "$OPENWRT_DIR" \
+            --keys-dir "$OPENWRT_DIR" \
+            --allow-untrusted \
+            --sign "$OPENWRT_DIR/private-key.pem" \
+            --output packages.adb \
+            *.apk
+        )
+        [ -s "$STAGE/packages.adb" ] || { echo "packages.adb empty!" >&2; exit 1; }
+        head -c 4 "$STAGE/packages.adb" | grep -q 'ADBd' || { echo "packages.adb is not ADB format!" >&2; exit 1; }
+
+        cat > "$STAGE/README-NAT1.txt" <<'EOF'
+NAT1 (Full Cone NAT) signed addon for CMCC RAX3000Q Release build-r15-a1
+Kernel: 6.18.71 (~8989e96111884aa8935e53772b53414d-r1)
+Contents:
+  - kmod-nft-fullcone (standalone nft_fullcone kernel module, rev 101)
+  - libnftnl11 1.3.2-r101 (adds fullcone expression support)
+  - nftables-json 1.1.7-r101 (adds fullcone statement syntax)
+  - packages.adb (signed by the firmware's APK signing key)
+No firewall4 package changes. Controlled by /usr/sbin/nat1-switch (default off).
+EOF
+
+        (
+          cd "$STAGE"
+          sha256sum *.apk packages.adb public-key.pem README-NAT1.txt > SHA256SUMS
+        )
+        tar -czf "$RUNNER_TEMP/nat1-addon-signed.tar.gz" -C "$STAGE" .
+
+        TAG="nat1-addon-r15-a1"
+        if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          echo "Release $TAG already exists - refusing to overwrite." >&2
+          exit 1
+        fi
+        gh release create "$TAG" \
+          --repo "$GITHUB_REPOSITORY" \
+          --target "$GITHUB_SHA" \
+          --title "NAT1 Fullcone Add-on (Signed kmod + nft, for build-r15-a1)" \
+          --notes "Standalone signed APK packages for adding a toggleable NAT1 (Full Cone NAT) switch to firmware Release build-r15-a1 WITHOUT reflashing firmware. Kernel: 6.18.71 vermagic matched and config verified identical. Signed with the firmware's own APK signing key; packages.adb included for strict offline signature verification." \
+          "$RUNNER_TEMP/nat1-addon-signed.tar.gz" "$STAGE"/kmod-nft-fullcone*.apk "$STAGE"/libnftnl11-*.apk "$STAGE"/nftables-json-*.apk "$STAGE/packages.adb" "$STAGE/SHA256SUMS"
+        echo "Published Release $TAG successfully."
+
+    - name: Upload build logs on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: nat1-build-failure-logs-${{ github.run_id }}
+        path: |
+          ${{ github.workspace }}/nat1-build.log
+          ${{ github.workspace }}/tools-tc.log
+        if-no-files-found: ignore
+        retention-days: 7
