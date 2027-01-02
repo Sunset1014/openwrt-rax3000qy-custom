@@ -1,1 +1,12 @@
-<!doctype html><meta charset="utf-8"><title>RAX3000QY kmod repo</title><p>Signed apk kmod repository is published automatically on formal builds under /kmods/.</p>
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>CMCC RAX3000QY Custom OpenWrt — kmod repo</title></head>
+<body>
+<h2>CMCC RAX3000QY 专属 apk kmod 源</h2>
+<p>仓库索引地址（已用固件内建公钥对应的私钥签名）：</p>
+<pre>https://sunset1014.github.io/openwrt-rax3000qy-custom/kmods/packages.adb</pre>
+<p>使用方法：刷机后由有线 SSH 本地写入 <code>/etc/apk/repositories.d/customfeeds.list</code>（或按发布说明操作），然后执行 <code>apk update</code>。</p>
+<p><strong>警告：</strong>kmod 只能用于与本仓库构建完全匹配的固件（相同内核 vermagic，Release <code>build-r15-a1</code> 对应内核版本）。跨版本强装会导致内核模块无法加载。固件内已包含本方案所需的全部模块，本仓库仅作为补充备用。</p>
+<p>固件下载与校验文件请查看仓库 Releases：<a href="https://github.com/Sunset1014/openwrt-rax3000qy-custom/releases">Releases</a>。</p>
+</body>
+</html>
