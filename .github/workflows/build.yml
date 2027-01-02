@@ -134,6 +134,8 @@ jobs:
         }
     - name: Verify rootfs contents and firmware images
       if: inputs.prepare_only == false
+      env:
+        EXTRA_PACKAGES: ${{ inputs.extra_packages }}
       run: |
         bash scripts/verify-rootfs.sh
     - name: Save persistent apk signing keypair if newly generated

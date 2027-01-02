@@ -117,8 +117,44 @@ if [ -n "$EXTRA_PACKAGES" ]; then
     done
 fi
 
+# Record requested extra_packages tokens for post-defconfig survival checks
+rm -f "$REPO_DIR/.extra-enabled.tmp" "$REPO_DIR/.extra-disabled.tmp"
+if [ -n "$EXTRA_PACKAGES" ]; then
+    for tok in $(echo "$EXTRA_PACKAGES" | tr '\n' ' ' | tr -s '[:space:]' ' '); do
+        case "$tok" in
+            -*) echo "${tok#-}" >> "$REPO_DIR/.extra-disabled.tmp" ;;
+            "") ;;
+            *) echo "$tok" >> "$REPO_DIR/.extra-enabled.tmp" ;;
+        esac
+    done
+fi
+
 # 6. defconfig and strict config verification
 make defconfig
+
+# Verify every requested extra_packages token survived make defconfig
+if [ -f "$REPO_DIR/.extra-enabled.tmp" ]; then
+    while read -r ep; do
+        [ -z "$ep" ] && continue
+        if grep -q "^CONFIG_PACKAGE_${ep}=y\$" .config; then
+            echo "extra_packages check OK: CONFIG_PACKAGE_${ep}=y"
+        else
+            echo "ERROR: extra_packages package '$ep' did NOT survive make defconfig as =y (package name invalid or missing dependency)!" >&2
+            exit 1
+        fi
+    done < "$REPO_DIR/.extra-enabled.tmp"
+    rm -f "$REPO_DIR/.extra-enabled.tmp"
+fi
+if [ -f "$REPO_DIR/.extra-disabled.tmp" ]; then
+    while read -r dp; do
+        [ -z "$dp" ] && continue
+        if grep -q "^CONFIG_PACKAGE_${dp}=y\$" .config || grep -q "^CONFIG_PACKAGE_${dp}=m\$" .config; then
+            echo "ERROR: extra_packages disable '$dp' still enabled after defconfig!" >&2
+            exit 1
+        fi
+    done < "$REPO_DIR/.extra-disabled.tmp"
+    rm -f "$REPO_DIR/.extra-disabled.tmp"
+fi
 ./scripts/diffconfig.sh > "$REPO_DIR/diffconfig.out" || true
 
 mkdir -p "$REPO_DIR/prepare-artifacts"

@@ -37,18 +37,26 @@ if find "$ROOTFS_DIR/lib/modules" \( -name '*dwc3*' -o -name '*usb*core*' \) 2>/
 
 # 2. Hostapd-only (no wpa_supplicant daemon) & no unselected daemons
 [ -x "$ROOTFS_DIR/usr/sbin/hostapd" ] && ok "/usr/sbin/hostapd present" || bad "hostapd missing"
+TMPSTR="$(mktemp)"
+trap 'rm -f "$TMPSTR"' EXIT
 if [ -x "$ROOTFS_DIR/usr/sbin/hostapd" ]; then
-    strings "$ROOTFS_DIR/usr/sbin/hostapd" | grep -q 'ieee80211w' && ok "hostapd binary has PMF (ieee80211w) support" || bad "hostapd binary lacks PMF (ieee80211w)"
-    strings "$ROOTFS_DIR/usr/sbin/hostapd" | grep -q 'SAE' && ok "hostapd binary contains SAE strings" || bad "hostapd binary lacks SAE strings"
+    strings "$ROOTFS_DIR/usr/sbin/hostapd" > "$TMPSTR" || true
+    if grep -q 'ieee80211w' "$TMPSTR"; then ok "hostapd binary has PMF (ieee80211w) support"; else bad "hostapd binary lacks PMF (ieee80211w)"; fi
+    if grep -q 'SAE' "$TMPSTR"; then ok "hostapd binary contains SAE strings"; else bad "hostapd binary lacks SAE strings"; fi
 fi
 [ ! -e "$ROOTFS_DIR/usr/sbin/wpa_supplicant" ] && ok "no /usr/sbin/wpa_supplicant" || bad "wpa_supplicant present!"
 [ ! -e "$ROOTFS_DIR/usr/sbin/wpad" ] && ok "no /usr/sbin/wpad" || bad "wpad present!"
 [ ! -e "$ROOTFS_DIR/usr/sbin/kresd" ] && ok "no knot-resolver kresd binary" || bad "kresd unexpectedly installed!"
 [ -x "$ROOTFS_DIR/usr/sbin/nft" ] && ok "/usr/sbin/nft (nftables-json) present" || bad "nft binary missing!"
 [ -x "$ROOTFS_DIR/usr/sbin/dnsmasq" ] && ok "/usr/sbin/dnsmasq present" || bad "dnsmasq missing!"
-for applet in mkswap swapon swapoff; do
-    if strings "$ROOTFS_DIR/bin/busybox" 2>/dev/null | grep -qx "$applet"; then ok "busybox has $applet applet"; else bad "busybox missing $applet applet!"; fi
-done
+if [ -f "$ROOTFS_DIR/bin/busybox" ]; then
+    strings "$ROOTFS_DIR/bin/busybox" > "$TMPSTR" 2>/dev/null || true
+    for applet in mkswap swapon swapoff; do
+        if grep -qx "$applet" "$TMPSTR"; then ok "busybox has $applet applet"; else bad "busybox missing $applet applet!"; fi
+    done
+else
+    bad "busybox binary missing at $ROOTFS_DIR/bin/busybox"
+fi
 
 # 3. LuCI pages, templates, themes, ACLs, i18n, no Lua runtime
 LUCI_FILES=(
@@ -126,6 +134,25 @@ if [ -n "$sysup" ] && [ -s "$sysup" ]; then
     ok "sysupgrade.bin present ($(basename "$sysup"), $(stat -c%s "$sysup") bytes)"
 else
     bad "sysupgrade.bin not found in $BIN_DIR"
+fi
+
+# Verify workflow extra_packages are present in built rootfs manifest
+if [ -n "${EXTRA_PACKAGES:-}" ]; then
+    MANIFEST_FILE="$(ls -1 "$BIN_DIR"/*.manifest 2>/dev/null | head -n1 || true)"
+    if [ -n "$MANIFEST_FILE" ] && [ -s "$MANIFEST_FILE" ]; then
+        for tok in $(echo "$EXTRA_PACKAGES" | tr '\n' ' '); do
+            case "$tok" in
+                -*|"") continue ;;
+            esac
+            if grep -q "$tok" "$MANIFEST_FILE" 2>/dev/null; then
+                ok "extra_packages token '$tok' found in built rootfs manifest"
+            else
+                bad "extra_packages token '$tok' NOT found in manifest $MANIFEST_FILE"
+            fi
+        done
+    else
+        bad "Cannot verify extra_packages: manifest file not found in $BIN_DIR"
+    fi
 fi
 
 if [ "$FAIL" -ne 0 ]; then
