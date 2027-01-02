@@ -89,7 +89,8 @@ done
 LMO_COUNT="$(find "$ROOTFS_DIR" -name '*.lmo' 2>/dev/null | wc -l)"
 [ "$LMO_COUNT" -ge 3 ] && ok "$LMO_COUNT .lmo translation files present" || bad "Too few .lmo files ($LMO_COUNT)"
 
-[ ! -d "$ROOTFS_DIR/usr/lib/lua/luci" ] && ok "No legacy Lua LuCI runtime directory" || bad "Lua LuCI runtime present!"
+NON_LMO_LUA="$(find "$ROOTFS_DIR/usr/lib/lua" -type f ! -name '*.lmo' 2>/dev/null | head -n 5)"
+[ -z "$NON_LMO_LUA" ] && ok "No legacy Lua LuCI runtime files (only .lmo translations under /usr/lib/lua)" || bad "Lua runtime files present: $NON_LMO_LUA"
 if find "$ROOTFS_DIR" -name '*maofan*' 2>/dev/null | grep -E 'bin/|sbin/|init\.d/' | grep -q .; then bad "Maofan daemon/init script found in rootfs!"; else ok "Pure maofan theme only (no daemons/init scripts)"; fi
 
 # 4. Secrets / public hygiene in rootfs configs
