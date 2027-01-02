@@ -26,6 +26,7 @@ if [ -f "$ROOTFS_DIR/lib/firmware/ath11k/IPQ5018/hw1.0/board-2.bin" ]; then
 else
     bad "board-2.bin missing from rootfs"
 fi
+if [ ! -e "$ROOTFS_DIR/rootfs-overlay" ]; then ok "No leftover /rootfs-overlay staging dir in rootfs (postinst applied overlay)"; else bad "/rootfs-overlay leftover still present in rootfs!"; fi
 
 for fw in q6_fw.mdt m3_fw.mdt; do
     if [ -f "$ROOTFS_DIR/lib/firmware/ath11k/IPQ5018/hw1.0/$fw" ]; then ok "firmware file $fw present"; else bad "firmware file $fw missing"; fi

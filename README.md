@@ -13,7 +13,7 @@
 
 - DTS 不引入 `ipq5018-qcn6122.dtsi`（无 `wifi1`/`wifi2` QCN6122 节点），`pcie1` 显式 `disabled`，`q6_region` 保持单 PD **27 MiB**，`tz_region` 扩为 **4 MiB**（结束地址 `0x4b000000`，恰好不碰 Q6 区）。
 - `q6v5_wcss` 使用单 PD 固件对 `q6_fw.mdt` + `m3_fw.mdt`（`ath11k-firmware-ipq5018`），`&wifi` `status="okay"`、`fw-memory-mode=2`、`ieee80211-freq-limit=<2400000 2483000>`，不设置旧多 PD 的 `qcom,bdf-addr`。
-- BDF：本仓库 `package/ipq-wifi-cmcc_rax3000q` 打包原版 2.4G BDF payload（131072 字节，SHA-256 `3535a9dc59285255c543b6bc729a4ee5c4cf38413a35d780a8f9021123acc356`），以 5 个规范外层 IE 提供多个 board-name 索引，并在包安装顺序上覆盖 `ath11k-firmware-ipq5018` 的通用 `board-2.bin`。
+- BDF：本仓库 `package/ipq-wifi-cmcc_rax3000q` 打包原版 2.4G BDF payload（131072 字节，SHA-256 `3535a9dc59285255c543b6bc729a4ee5c4cf38413a35d780a8f9021123acc356`），以 5 个规范外层 IE 提供多个 board-name 索引，并采用官方 `ipq-wifi` 同款 `install-overlay` 机制（文件先放入包内 `/rootfs-overlay` 路径，避免 `apk` 报两个包占有同一 `board-2.bin` 路径的归属冲突；待所有包解压完后由 `default_postinst` 将 overlay 覆盖到目标 rootfs 并删除临时目录），从而用定制 BDF 替换 `ath11k-firmware-ipq5018` 的通用 `board-2.bin`。
 - 校准数据：主路径使用 DTS nvmem `calibration` 单元直接读取 `0:art` `0x1000` 原始 128KiB（内核原样下发，**不修改 MAC**）；`11-ath11k-caldata` 兜底同样只做 `caldata_extract "0:art" 0x1000 0x20000`，绝不调用 `ath11k_patch_mac`（避免覆盖 RF 参数表导致 Q6 `phyrf_reset.c` 断言 / WMI ready `-110`）。
 - 闪存：合入 Dosilicon 驱动（补丁 `0960`，基于 Linux 6.18.71 实际 `spinand` 列表重生成上下文，颗粒 `0xE5`/`0x21` `DS35M1GA`），DTS 固定 `nand-ecc-step-size=512`、`nand-ecc-strength=4`（适配 64B OOB + QPIC 主机 ECC4），内核配置仅额外关闭 `JFFS2_FS`。
 - 启动与升级：`bootargs-append` 为 `root=/dev/ubiblock0_1 ubi.mtd=rootfs swiotlb=1 coherent_pool=2M`。`sysupgrade` 走独立的 `cmcc,rax3000q` 分支：`CI_UBIPART="rootfs"` + `nand_do_upgrade`，只写 `rootfs` UBI 分区内的卷，不写 `mtd10` env、不动 U-Boot/MIBIB/BOOTCONFIG/ART。
